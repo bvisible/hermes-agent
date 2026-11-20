@@ -1056,18 +1056,17 @@ NEOFFICE_SHORT_RETRY_REASONS = frozenset({"server_error", "timeout", "overloaded
 _NEOFFICE_SHORT_RETRY_SECONDS = 15
 
 
-def _neoffice_transient_block_reason() -> str:
+# //// Neoffice — the question is written in the language of the task, read on the board this dispatcher serves: the
+# //// one source of a card's questions (agent.kanban_turn_recovery.neoffice_task_language, N6, #3154) ////
+def _neoffice_transient_block_reason(conn, task_id: str) -> str:
     """The question the person reads in the chat (gateway/kanban_watchers_notifier.py, `blocked`), from the
-    branding catalog in the profile's language, as a cut-off card's (agent/kanban_turn_recovery.py)."""
+    branding catalog, in the language of the task."""
     from neoffice_branding import reply
 
-    try:
-        from agent.i18n import get_language
+    # //// Neoffice — the language of the task, then the profile's, then French (#3154) ////
+    from agent.kanban_turn_recovery import neoffice_task_language
 
-        lang = get_language()
-    except Exception:
-        lang = None
-    return reply("transient_card", lang)
+    return reply("transient_card", neoffice_task_language(task_id, conn))
 
 
 def _neoffice_short_retry_seconds() -> int:
@@ -1488,7 +1487,7 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     # //// through the subscribers' notifier, instead of a third silent run (#3118)
     for task_id in sweep.neoffice_said:
         try:
-            _kb.block_task(conn, task_id, reason=_neoffice_transient_block_reason(), kind="needs_input")
+            _kb.block_task(conn, task_id, reason=_neoffice_transient_block_reason(conn, task_id), kind="needs_input")
         except Exception as exc:  # the card stays requeued, as before this change
             _kb._log.warning("kanban: blocking %s after a second transient exit failed (%s)", task_id, exc)
     # //// END Neoffice ////

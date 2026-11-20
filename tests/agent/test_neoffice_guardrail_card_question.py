@@ -46,6 +46,12 @@ def board(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_PROFILE", "compta")
     monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
     monkeypatch.setattr(pathlib.Path, "home", lambda: tmp_path)
+    import agent.i18n
+
+    # The profile's language, here a French site's (provision.sh writes the site's language into every profile): the
+    # fork's own default is English, and the question falls back to the profile's language when the task names none
+    # (neoffice_task_language).
+    monkeypatch.setattr(agent.i18n, "get_language", lambda: "fr")
 
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
@@ -75,7 +81,10 @@ def _read(tid):
     conn = kbc.connect()
     try:
         task = kb.get_task(conn, tid)
-        kinds = [row[0] for row in conn.execute("SELECT kind FROM task_events WHERE task_id = ? ORDER BY id", (tid,))]
+        # A heartbeat is written by the clock, not by the loop: on a slow machine one lands between two events and two
+        # runs of the same turn would differ by it.
+        kinds = [row[0] for row in conn.execute(
+            "SELECT kind FROM task_events WHERE task_id = ? AND kind != 'heartbeat' ORDER BY id", (tid,))]
         summary = conn.execute("SELECT summary FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1",
                                (tid,)).fetchone()
     finally:
@@ -186,14 +195,14 @@ def test_the_question_is_in_the_language_the_router_gave_the_task(board, lang):
     assert final == _read(tid)[2] == reply("guardrail_card", lang)
 
 
-def test_without_a_language_line_the_question_is_french(board):
+def test_without_a_language_line_the_question_is_the_profiles_french(board):
     from agent.kanban_turn_recovery import neoffice_task_language
 
     tid = board(_body(None))
     assert neoffice_task_language(tid) == "fr"
 
 
-def test_an_unreadable_board_falls_back_to_french(board, monkeypatch, caplog):
+def test_an_unreadable_board_falls_back_to_the_profiles_french(board, monkeypatch, caplog):
     from agent.kanban_turn_recovery import neoffice_task_language
     from hermes_cli import kanban_db_connect
 
@@ -204,7 +213,7 @@ def test_an_unreadable_board_falls_back_to_french(board, monkeypatch, caplog):
 
     monkeypatch.setattr(kanban_db_connect, "connect", broken)
     assert neoffice_task_language(tid) == "fr"
-    assert any("French is used" in r.getMessage() for r in caplog.records)
+    assert any("the profile's language is used" in r.getMessage() for r in caplog.records)
 
 
 # ── the key of #3016 on, a chat turn, a fork turn ──────────────────────────────────────────

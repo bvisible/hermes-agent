@@ -139,7 +139,9 @@ def test_the_gateway_worker_blocks_on_its_bound_claim(kanban_home, monkeypatch):
 
 @pytest.mark.parametrize("lang", ["fr", "de", "it", "en"])
 def test_the_question_is_in_the_profiles_language(kanban_home, monkeypatch, lang):
-    """Written through the worker's block handler (its redaction, block_task, the event's JSON), word for word."""
+    """Written through the worker's block handler (its redaction, block_task, the event's JSON), word for word. The
+    card's body names no language here, so the question is in the profile's: a task that names one wins
+    (tests/agent/test_neoffice_card_question_language.py)."""
     import agent.i18n
 
     monkeypatch.setattr(agent.i18n, "get_language", lambda: lang)

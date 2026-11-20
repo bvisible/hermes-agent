@@ -372,14 +372,10 @@ def _neoffice_block_truncated_turn(result: Any, *, task_id: Optional[str], check
         from neoffice_branding import reply
         from tools.kanban_tools import _handle_block
 
-        try:
-            from agent.i18n import get_language
-
-            lang = get_language()
-        except Exception:
-            lang = None
         key = _NEOFFICE_BLOCKED_REASONS[result["failure_reason"]]  # //// Neoffice — #3118 ////
-        raw = _handle_block({"task_id": tid, "reason": reply(key, lang), "kind": "needs_input"})
+        # //// Neoffice — the question is written in the language of the task, the one source of the cards' questions
+        # //// (neoffice_task_language, N6 of the Nora chantier, #3154) ////
+        raw = _handle_block({"task_id": tid, "reason": reply(key, neoffice_task_language(tid)), "kind": "needs_input"})
     except Exception:  # never worse than before: the card is then booked as upstream books it
         logger.warning("kanban truncated turn: %s not blocked", tid, exc_info=True)
         return False
@@ -404,10 +400,10 @@ def _neoffice_block_truncated_turn(result: Any, *, task_id: Optional[str], check
 # //// names the tool, a result "above" the reader never sees, and `continue`. It became the card's handoff: the board,
 # //// the exam and the poles' film read it in English, while the person read the delivery filter's generic
 # //// guardrail_halt sentence (neoffice_branding.strip_internal_mechanics). The card now ends on the catalog's
-# //// guardrail_card question, in the language the router gave the task. Only the text changes: with the keys of #3016
-# //// off the auto-complete net closes the card done as before; with them on, the block carries the same question. A
-# //// chat turn and a fork turn keep upstream's text. Remove when upstream ends a stopped kanban worker on its own text
-# //// for the person.
+# //// guardrail_card question, in the language of the task (neoffice_task_language). Only the text changes: with the
+# //// keys of #3016 off the auto-complete net closes the card done as before; with them on, the block carries the same
+# //// question. A chat turn and a fork turn keep upstream's text. Remove when upstream ends a stopped kanban worker on
+# //// its own text for the person.
 def neoffice_guardrail_card_question(agent: Any) -> str:
     """The question a stopped worker's card ends on; "" outside a kanban worker's own turn."""
     task_id = kanban_task_id()
@@ -418,25 +414,53 @@ def neoffice_guardrail_card_question(agent: Any) -> str:
     return reply("guardrail_card", neoffice_task_language(task_id))
 
 
-def neoffice_task_language(task_id: str) -> str:
-    """The language the router gave the task: the « [Reply to the user in <Language> » line of its body, read with the
-    notifier's own pattern (the one that names the pole above the answer). French, the product default and the
-    notifier's fallback, when the body names none or the board cannot be read."""
+# //// Neoffice — the one source of the language a card's question is written in (N6 of the Nora chantier, #3154);
+# //// read by the three questions of a card, see the docstring. Remove with them ////
+def neoffice_task_language(task_id: str, conn: Any = None) -> str:
+    """The language a card's question is written in: the one source of the three questions a card can end on (the
+    request that cannot fit and the cut-off answer, agent/kanban_turn_recovery.py; the second transient exit,
+    hermes_cli/kanban_db_dispatch.py; the guardrail stop, above).
+
+    In this order: the language the router gave the task, the « [Reply to the user in <Language> » line of its body,
+    read with the notifier's own pattern (the one that names the pole above the answer); else the profile's language
+    (agent.i18n.get_language: provision.sh writes the language of the site, French, German, Italian or English, into
+    every profile); else French, which the catalog's reply()
+    also gives for a language it does not hold. ``conn``: the board connection the caller already holds (the
+    dispatcher serves several boards and a worker opens its own)."""
+    profile = _neoffice_profile_language()
     try:
         from gateway.kanban_watchers_notifier import _NEOFFICE_LANGUAGE_CODES, _NEOFFICE_REPLY_LANGUAGE_RE
-        from hermes_cli import kanban_db_connect
 
-        conn = kanban_db_connect.connect(board=os.environ.get("HERMES_KANBAN_BOARD") or None)
-        try:
+        # //// Neoffice — the board connection the caller holds, else the worker's own (#3154) ////
+        if conn is not None:
             row = conn.execute("SELECT body FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        finally:
-            conn.close()
-    except Exception:  # the question is still asked, in French
-        logger.warning("kanban worker %s: the task's language could not be read, French is used", task_id,
-                       exc_info=True)
+        else:
+            from hermes_cli import kanban_db_connect
+
+            own = kanban_db_connect.connect(board=os.environ.get("HERMES_KANBAN_BOARD") or None)
+            try:
+                row = own.execute("SELECT body FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            finally:
+                own.close()
+    except Exception:  # the question is still asked, in the profile's language
+        # //// Neoffice — the profile's language, not French, when the board cannot be read (#3154) ////
+        logger.warning("kanban worker %s: the task's language could not be read, the profile's language is used",
+                       task_id, exc_info=True)
+        return profile
+    match = _NEOFFICE_REPLY_LANGUAGE_RE.search(str((row[0] if row else "") or ""))  # whatever the body holds
+    # //// Neoffice — the profile's language when the task names none (#3154) ////
+    return _NEOFFICE_LANGUAGE_CODES.get(match.group(1), profile) if match else profile
+
+
+# //// Neoffice — the profile's language as a catalog code, the fallback of neoffice_task_language (#3154) ////
+def _neoffice_profile_language() -> str:
+    """The profile's language as a catalog code (``fr``, ``de``…), French when it cannot be read."""
+    try:
+        from agent.i18n import get_language
+
+        return str(get_language() or "").strip().lower().replace("_", "-").split("-")[0] or "fr"
+    except Exception:
         return "fr"
-    match = _NEOFFICE_REPLY_LANGUAGE_RE.search((row[0] if row else "") or "")
-    return _NEOFFICE_LANGUAGE_CODES.get(match.group(1), "fr") if match else "fr"
 # //// END Neoffice ////
 
 
