@@ -161,6 +161,13 @@ class ToolCallGuardrailConfig:
     # //// guardrail stop or at the iteration limit) came back with a lookup call (neoffice-maintenance#3016). Read by
     # //// agent/neoffice_kanban_breaker.py and agent/chat_completion_helpers.py. False, the default: nothing changes.
     neoffice_final_answer_without_tools: bool = False
+    # //// Neoffice — a truncated tool call is not re-run when its retry came back cut at the same output count with a
+    # //// limit that had been raised (neoffice-maintenance#3195): the limit sent is then not the one that applies (a relay
+    # //// that caps the output whatever is asked), and each further retry only repeats the same generation. Read by
+    # //// agent/turn_truncation.py. False, the default: the call is re-run up to four times as upstream does. It holds for
+    # //// every turn of the profile (cards, chat, sub-agents). Remove with that reader when upstream stops re-running a
+    # //// call whose raised limit changed nothing, or when the relay's output cap is raised (neoffice-maintenance#3206).
+    neoffice_stop_futile_length_retries: bool = False
     # //// END Neoffice ////
 
     @classmethod
@@ -189,6 +196,8 @@ class ToolCallGuardrailConfig:
         return cls(loop_caps=LoopCapConfig.from_mapping(data.get("loop_caps")), neoffice_doctrine_tools=doctrine_tools,
                    # //// Neoffice — see neoffice_final_answer_without_tools ////
                    neoffice_final_answer_without_tools=_as_bool(data.get("neoffice_final_answer_without_tools"), False),
+                   # //// Neoffice — see neoffice_stop_futile_length_retries ////
+                   neoffice_stop_futile_length_retries=_as_bool(data.get("neoffice_stop_futile_length_retries"), False),
                    **flags, **thresholds)
 
 

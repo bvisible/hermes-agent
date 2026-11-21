@@ -411,7 +411,8 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
     a real output-cap truncation needs it, harmless for a network stall — else refuse to
     execute incomplete arguments."""
     agent = st.agent
-    if st.truncated_tool_call_retries < 4:
+    # //// Neoffice — see _neoffice_futile_length_retry ////
+    if st.truncated_tool_call_retries < 4 and not _neoffice_futile_length_retry(st, api_kwargs):
         st.truncated_tool_call_retries += 1
         n = st.truncated_tool_call_retries
         if st.is_stub:
@@ -481,12 +482,7 @@ def neoffice_log_length_call(
 ) -> None:
     """One line about a call that ends ``length``, called where the loop has just derived that finish reason."""
     try:
-        usage = getattr(response, "usage", None)
-        if usage:
-            canonical = normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode)
-            tokens_in, tokens_out = canonical.prompt_tokens, canonical.output_tokens
-        else:
-            tokens_in = tokens_out = "?"
+        tokens_in, tokens_out = _neoffice_usage_counts(agent, response)  # //// Neoffice — one reading, shared with #3195 ////
         calls = list(getattr(normalize_response_for_agent(agent, response), "tool_calls", None) or [])
         names, read = [], 0
         for call in calls:
@@ -497,13 +493,73 @@ def neoffice_log_length_call(
         logger.warning(
             "API call #%d ended on length: model=%s provider=%s in=%s out=%s latency=%s limit_sent=%s "
             "tool_calls=%d args_read=%d tools=%s tool_call_retries=%d/%d text_continuations=%d",
-            api_call_count, agent.model, agent.provider or "unknown", tokens_in, tokens_out,
+            # //// Neoffice — "?" for a count the usage block does not give, as the line of #3126 always printed ////
+            api_call_count, agent.model, agent.provider or "unknown",
+            "?" if tokens_in is None else tokens_in, "?" if tokens_out is None else tokens_out,
             f"{api_duration:.1f}s" if isinstance(api_duration, (int, float)) else "?",
             limit if limit else "none", len(calls), read, ",".join(names) or "none",
             truncated_tool_call_retries, _NEOFFICE_LENGTH_RETRY_CAP, length_continue_retries,
         )
     except Exception:  # the line is never worth a turn
         logger.debug("the call that ended on length could not be logged", exc_info=True)
+# //// END Neoffice ////
+
+
+# //// Neoffice — a truncated tool call is not re-run when the retry changed nothing (neoffice-maintenance#3195). Upstream
+# //// re-runs the call up to four times with a raised max_tokens, which only helps where the raised limit is the one that
+# //// applies. Behind a relay that caps the output whatever is asked (4096 tokens, measured under #3126), every retry
+# //// generated the same cut again: two cards waited 104 and 134 s on five generations. With the profile key
+# //// tool_loop_guardrails.neoffice_stop_futile_length_retries, a retry that ends cut at EXACTLY the output count of the
+# //// call just before it, while the limit it was sent is above that count, ends the retries: the limit sent is not the
+# //// one that applies, and a further retry is bet to end at the same count again (a bet: the measure of the plan counts
+# //// the ones lost). The turn then ends as it does after the
+# //// fourth retry (the incomplete arguments are not run, failure ``truncated``), two generations in place of five. Facts
+# //// only: two counts of the provider's usage block and the limit sent, no text. Without a usage block, with a count
+# //// that differs (the raised limit did play), or with the key off (the default), nothing changes, and the key off writes
+# //// nothing to the agent. The rule holds for every turn of the profile (cards, chat, sub-agents): a cut call costs the
+# //// same time anywhere. It treats the symptom: the cause is the relay's output cap (neoffice-maintenance#3206). Remove
+# //// when upstream stops re-running a call whose raised limit changed nothing, or when that cap is raised: the retries
+# //// then end at different counts, this stops nothing, and the block nora_length_retry_stop of the profiles manifest
+# //// (neoffice-devops) goes with it.
+def _neoffice_usage_counts(agent: Any, response: Any) -> Tuple[Optional[int], Optional[int]]:
+    """(tokens in, tokens out) from the usage block of a response, both None when it has none."""
+    usage = getattr(response, "usage", None)
+    if not usage:
+        return None, None
+    canonical = normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode)
+    return canonical.prompt_tokens, canonical.output_tokens
+
+
+def _neoffice_futile_length_retry(st: "_Trunc", api_kwargs: Any) -> bool:
+    """True when the profile key is on and this retry ended cut at the output count of the call right before it."""
+    agent = st.agent
+    config = getattr(getattr(agent, "_tool_guardrails", None), "config", None)
+    if not getattr(config, "neoffice_stop_futile_length_retries", False):
+        return False
+    try:
+        out = None if st.is_stub else _neoffice_usage_counts(agent, st.response)[1]  # a dropped stream has no count
+        out = out if isinstance(out, int) and out > 0 else None  # a zero is no count
+        # (turn, text continuations, tool-call retries, tokens out) of the latest cut tool call: the call right before this
+        # one is the one that was recorded one retry ago, in the same turn, with no text continuation in between. The
+        # turn keeps a record that was not overwritten (an unreadable usage block) from serving the next turn.
+        turn = str(getattr(agent, "_current_turn_id", "") or "")
+        before = getattr(agent, "_neoffice_length_seen", None)
+        agent._neoffice_length_seen = (turn, st.length_continue_retries, st.truncated_tool_call_retries, out)
+        if not (out and st.truncated_tool_call_retries > 0
+                and before == (turn, st.length_continue_retries, st.truncated_tool_call_retries - 1, out)):
+            return False
+        limit = agent._requested_output_cap_from_api_kwargs(api_kwargs)
+        if not (limit and limit > out):  # a limit at the count is what cut: raising it again may still help
+            return False
+        logger.warning(
+            "API call #%d: the truncated tool call is not re-run, it ended again at out=%d with limit_sent=%d "
+            "(tool_call_retries=%d/%d, neoffice_stop_futile_length_retries)",
+            st.api_call_count, out, limit, st.truncated_tool_call_retries, _NEOFFICE_LENGTH_RETRY_CAP,
+        )
+        return True
+    except Exception:  # never worth a turn: re-run as upstream does
+        logger.debug("the futile retry check failed", exc_info=True)
+        return False
 # //// END Neoffice ////
 
 
