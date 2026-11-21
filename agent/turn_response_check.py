@@ -17,6 +17,8 @@ from agent.error_classifier import FailoverReason
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
+# //// Neoffice — the counts of a call that ends length (#3126) ////
+from agent.turn_truncation import neoffice_log_length_call
 from agent.turn_usage import record_response_usage
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -171,6 +173,11 @@ def check_api_response(
         return _verdict("break")
 
     if finish_reason == "length":
+        # //// Neoffice — one line of counts for a call that ends length, before upstream drops it (#3126) ////
+        neoffice_log_length_call(
+            agent, response, api_kwargs=api_kwargs, api_call_count=api_call_count, api_duration=api_duration,
+            length_continue_retries=length_continue_retries, truncated_tool_call_retries=truncated_tool_call_retries,
+        )
         _tv = recover_from_truncation(
             agent, response, finish_reason, _retry, messages=messages,
             conversation_history=conversation_history, api_kwargs=api_kwargs,

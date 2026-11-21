@@ -9,6 +9,7 @@ the final roll-back. Nothing here imports ``agent.conversation_loop`` at module 
 
 from __future__ import annotations
 
+import json  # //// Neoffice — the line of a call that ends length reads a tool call's arguments (#3126) ////
 import logging
 import re
 from contextlib import suppress
@@ -451,6 +452,59 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
         _final_response, cleanup=False,
         failure=(_failure, True),
     )
+
+
+# //// Neoffice — what the fork keeps of a call that ends ``length`` (neoffice-maintenance#3126). Upstream sends that
+# //// call to recover_from_truncation BEFORE record_response_usage, so it is neither counted nor written: two cards
+# //// waited 104 and 134 s on calls that left nothing in the log but « API call #1 ». One warning line per such call,
+# //// in the format of the « API call #N » line: the tokens in and out (« ? » without usage), the time, the output
+# //// limit that was sent (none, or a retry's relaxed one), the tool calls (their number, their names, how many have
+# //// arguments that read as a whole), and where the retries stand. Counts and tool names only: never a prompt, an
+# //// argument or a content. It changes no decision, no result and no text, and a failure to write it is swallowed.
+# //// Remove when upstream logs the usage of a truncated call.
+_NEOFFICE_LENGTH_RETRY_CAP = 4  # the 4 of _retry_truncated_tool_call and of the text continuations, for the line only
+
+
+def _neoffice_arguments_read(arguments: Any) -> bool:
+    """True when a tool call's arguments are a whole JSON object (what a cut-off call lacks)."""
+    if isinstance(arguments, dict):
+        return True
+    try:
+        return isinstance(json.loads(arguments), dict) if isinstance(arguments, str) and arguments.strip() else False
+    except ValueError:
+        return False
+
+
+def neoffice_log_length_call(
+    agent: Any, response: Any, *, api_kwargs: Any, api_call_count: int, api_duration: Any,
+    length_continue_retries: int, truncated_tool_call_retries: int,
+) -> None:
+    """One line about a call that ends ``length``, called where the loop has just derived that finish reason."""
+    try:
+        usage = getattr(response, "usage", None)
+        if usage:
+            canonical = normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode)
+            tokens_in, tokens_out = canonical.prompt_tokens, canonical.output_tokens
+        else:
+            tokens_in = tokens_out = "?"
+        calls = list(getattr(normalize_response_for_agent(agent, response), "tool_calls", None) or [])
+        names, read = [], 0
+        for call in calls:
+            function = getattr(call, "function", call)
+            names.append(str(getattr(function, "name", "") or "?"))
+            read += _neoffice_arguments_read(getattr(function, "arguments", None))
+        limit = agent._requested_output_cap_from_api_kwargs(api_kwargs)
+        logger.warning(
+            "API call #%d ended on length: model=%s provider=%s in=%s out=%s latency=%s limit_sent=%s "
+            "tool_calls=%d args_read=%d tools=%s tool_call_retries=%d/%d text_continuations=%d",
+            api_call_count, agent.model, agent.provider or "unknown", tokens_in, tokens_out,
+            f"{api_duration:.1f}s" if isinstance(api_duration, (int, float)) else "?",
+            limit if limit else "none", len(calls), read, ",".join(names) or "none",
+            truncated_tool_call_retries, _NEOFFICE_LENGTH_RETRY_CAP, length_continue_retries,
+        )
+    except Exception:  # the line is never worth a turn
+        logger.debug("the call that ended on length could not be logged", exc_info=True)
+# //// END Neoffice ////
 
 
 def recover_from_truncation(
