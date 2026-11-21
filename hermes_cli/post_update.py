@@ -134,6 +134,17 @@ def step_sync_skills() -> dict:
 # state.db integrity guard (#68474 — check-only variant)
 # ---------------------------------------------------------------------------
 
+# //// Neoffice — bound the boot guard's full integrity check (maintenance#3191). Every `hermes` command runs this step
+# //// once per installed revision and per profile, and `PRAGMA integrity_check` walks EVERY page of the database.
+# //// Upstream swaps it for the O(1) header + schema probe only above 2 GiB (backup.DEFAULT_INTEGRITY_CHECK_MAX_BYTES,
+# //// which no setting reaches). Our poles' state.db is never pruned: on a test instance one reached 1.4 GB and a new
+# //// fork revision cost a sync 18 to 24 minutes of reads, at about 2 MB/s while the disk was busy. Above this size the
+# //// step takes the probe (a malformed header or schema is still caught); below it, the full check stays.
+# //// `hermes update` runs the same step.
+BOOT_STATE_DB_INTEGRITY_MAX_BYTES = 64 << 20
+# //// END Neoffice ////
+
+
 def step_state_db_guard() -> dict:
     """Verify the active home's state.db is intact.
 
@@ -148,7 +159,12 @@ def step_state_db_guard() -> dict:
     state_path = get_hermes_home() / "state.db"
     if not state_path.exists():
         return {"ok": True, "skipped": "no-state-db"}
-    result = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
+    result = verify_sqlite_integrity(
+        state_path,
+        check_header=True,
+        run_pragma=True,
+        max_bytes=BOOT_STATE_DB_INTEGRITY_MAX_BYTES,  # //// Neoffice — see BOOT_STATE_DB_INTEGRITY_MAX_BYTES ////
+    )
     if result.get("valid"):
         return {"ok": True}
     message = result.get("message", "unknown error")
