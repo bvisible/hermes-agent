@@ -4857,6 +4857,124 @@ def _film_for_the_fast_answer(conversation_id: Optional[str]) -> str:
 # //// END Neoffice ////
 
 
+# //// Neoffice — a task marked as one read, on nora's word only (#3081). Once a task is made for a pole whose profile names reads that
+# //// may close a card with their own answer (kanban.neoffice_final_read_tools, written by the sync where nora's site key
+# //// nora_final_answer is on), nora is asked on a thread of its own whether the message is ONE read a card may close with: its
+# //// classifier says the shape of the request among the ones a read answers whole, its kind and whether it asks to act
+# //// (read_shape, kind, asks_to_act: nora.api.final_answer.one_read_gateway). That runs while the worker is being built, on
+# //// no critical path: the routing has ended and the task is made. On nora's « one_read » the task's event is written; the worker's receiver reads it
+# //// when the read has answered (agent/neoffice_kanban_breaker.neoffice_task_reads_once), and one not there yet closes nothing.
+# //// The router reads no site key and no word of the message. A pole with no such list: nothing is asked. The profile is read once
+# //// per change of its file (_FINAL_READS, by the file's mtime and size: a file restored with an old mtime still differs in
+# //// size, most often), not at every task.
+_ONE_READ_ENTRY = "nora.api.final_answer.one_read_gateway"
+_FINAL_READS: dict = {}  # pole -> ((the mtime and the size of its config.yaml), its reads)
+
+
+def _final_read_tools_of(pole: Optional[str]) -> frozenset:
+    """The reads the pole's profile lets close a card with their own answer; empty when it names none or cannot be read."""
+    try:
+        from hermes_cli.profiles import get_profile_dir
+
+        path = get_profile_dir(str(pole or "")) / "config.yaml"
+        stamp = (path.stat().st_mtime_ns, path.stat().st_size) if path.is_file() else None
+        kept = _FINAL_READS.get(pole)
+        if kept and kept[0] == stamp:
+            return kept[1]
+        reads = frozenset()
+        if stamp is not None:
+            import yaml
+
+            from agent.neoffice_kanban_breaker import neoffice_final_read_tools
+
+            config = yaml.safe_load(path.read_text(encoding="utf-8"))
+            reads = neoffice_final_read_tools(config if isinstance(config, dict) else {})
+        if len(_FINAL_READS) > _LAST_ROUTE_MAX:
+            _FINAL_READS.clear()
+        _FINAL_READS[pole] = (stamp, reads)
+        return reads
+    except Exception:  # noqa: BLE001 — no list, nothing asked
+        return frozenset()
+
+
+def _shape_from_nora(
+    message: str,
+    chat_user: Optional[str],
+    deliver_extra: Optional[dict],
+    context: str,
+    task_id: str,
+    language: Optional[str] = None,
+) -> Optional[str]:
+    """nora's word on the shape of the task's message (« one_read »), over the desk callback the fast path uses; None otherwise.
+    `language`: the one the worker is told to answer in (worker_reply_directive), so the read's sentence is in it too."""
+    extra = deliver_extra or {}
+    cb = (extra.get("callback_url") or "").strip()
+    token = (extra.get("callback_token") or "").strip()
+    user = (chat_user or "").strip()
+    _DELIVER = "nora.api.v2.hermes_callback.deliver"
+    if not (cb and token and user and task_id) or _DELIVER not in cb:
+        return None
+    import json as _json
+    import urllib.request
+
+    payload = {"user": user, "message": message, "task": task_id, "context": _film_end(context), "language": _norm_lang(language)}
+    if (extra.get("conversation_id") or "").strip():
+        payload["conversation_id"] = str(extra.get("conversation_id")).strip()[:64]
+    req = urllib.request.Request(
+        cb.replace(_DELIVER, _ONE_READ_ENTRY), data=_json.dumps(payload).encode(), method="POST",
+        headers={"X-Hermes-Token": token, "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = _json.loads(resp.read().decode() or "{}")
+    except Exception as exc:  # noqa: BLE001 — no word, no mark
+        logger.info("nora_chat_router: the shape of task %s not asked: %s", task_id, exc)
+        return None
+    if isinstance(data, dict) and isinstance(data.get("message"), dict):
+        data = data["message"]
+    return data.get("shape") if isinstance(data, dict) and data.get("shape") == "one_read" else None
+
+
+def _mark_one_read(kanban_db: Any, conn: Any, task_id: str) -> None:
+    """The mark the worker's receiver reads: a task event with no run (neoffice_task_reads_once)."""
+    from agent.neoffice_kanban_breaker import NEOFFICE_ANSWER_SHAPE_EVENT
+
+    with kanban_db.write_txn(conn):
+        kanban_db._append_event(conn, task_id, NEOFFICE_ANSWER_SHAPE_EVENT, {"shape": "one_read", "set_by": "router"})
+
+
+def _shape_then_mark(message, chat_user, deliver_extra, context, task_id, board, language=None) -> None:
+    if _shape_from_nora(message, chat_user, deliver_extra, context, task_id, language) != "one_read":
+        return
+    try:
+        from hermes_cli import kanban_db, kanban_db_connect
+
+        conn = kanban_db_connect.connect(board=board)
+        try:
+            _mark_one_read(kanban_db, conn, task_id)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 — a mark not written leaves the usual model turn
+        logger.info("nora_chat_router: task %s not marked as one read: %s", task_id, exc)
+
+
+def _ask_the_shape_later(pole, message, chat_user, deliver_extra, context, task_id, board=None, language=None):
+    """Ask nora on a thread of its own, for a pole whose profile names reads that close a card; the thread, else None."""
+    if not _final_read_tools_of(pole):
+        return None
+    import threading
+
+    thread = threading.Thread(
+        target=_shape_then_mark,
+        args=(message, chat_user, deliver_extra, context, task_id, board, language),
+        name=f"neoffice-one-read-{task_id}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+# //// END Neoffice ////
+
+
 def _fast_answer(
     message: str,
     chat_user: Optional[str],
@@ -5943,6 +6061,22 @@ def route_chat_message(
                 **_ws_kwargs,  # //// Neoffice — stable worker cwd ////
             )
             _steps["created"] = _time_thread.monotonic()  # //// Neoffice — see _steps ////
+            # //// Neoffice — #3081: nora's word on whether the message is one read, asked while the worker is built. The task is
+            # //// made: a failure here (a thread that cannot start) must never reach the except below, which would route the
+            # //// message again as DIRECT and have it carried out twice.
+            try:
+                _ask_the_shape_later(
+                    category,
+                    message,
+                    chat_user,
+                    deliver_extra,
+                    _film_for_the_fast_answer(conversation_id),
+                    task_id,
+                    board,
+                    language,
+                )
+            except Exception as _exc:  # noqa: BLE001 — the shape is additive: the task goes as it is
+                logger.info("nora_chat_router: the shape of task %s not asked: %s", task_id, _exc)
             _add_notify_sub(
                 kanban_db_notify,
                 conn,
