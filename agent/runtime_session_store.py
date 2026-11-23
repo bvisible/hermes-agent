@@ -223,6 +223,35 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     # The process's async-delegation ledger belongs to the adopted execution, never a reserved child.
     binds_delegation_ledger = True
 
+    # //// Neoffice — #3081: a worker reads its own session row about fifteen times while it starts (the compressor binds seven durable
+    # //// values, twice; the turn reads the title, the lineage...), and each read is a journaled round trip to the owner: two atomic
+    # //// writes with a directory fsync, and one RPC. With `read_memo_enabled` (the profile's `neoffice.session_read_memo`, written
+    # //// by our sync only where a site key is on) get_session answers a repeated read of the OWN row from memory for READ_MEMO_TTL_S
+    # //// seconds, until any other operation goes through _apply (a write may change the row). Off, nothing below runs and every read
+    # //// goes to the owner as upstream does. An operation this list does not name counts as a write and drops the memo (an upstream
+    # //// rename can only cost the gain, never serve a stale row). While a write failed or waits for its receipt the memo is not served:
+    # //// the read takes upstream's path, which raises. To retire when upstream reads the row once per bind.
+    read_memo_enabled = False
+    READ_MEMO_TTL_S = 2.0
+    READ_ONLY_OPERATIONS = ('compression.context', 'compression.lineage')
+    _read_memo = None  # (session_id, monotonic stamp, row) of the last read of the own row
+
+    def _read_own_row(self, session_id):
+        import copy
+        import time
+        with self.lock:  # the read, the memo and an invalidating write are one sequence: a write cannot slip between them
+            if self.failure or self.journal['pending']:
+                self._read_memo = None
+                return self._apply('compression.context', {'target': session_id})['session']
+            memo = self._read_memo
+            if memo is not None and memo[0] == session_id and time.monotonic() - memo[1] < self.READ_MEMO_TTL_S:
+                return copy.deepcopy(memo[2])
+            row = self._apply('compression.context', {'target': session_id})['session']
+            if isinstance(row, dict):
+                self._read_memo = (session_id, time.monotonic(), copy.deepcopy(row))
+            return row
+    # //// END Neoffice ////
+
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
         self.rpc = rpc
         self.scope = dict(scope)
@@ -314,6 +343,10 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def _apply(self, operation, payload):
         with self.lock:
+            # //// Neoffice — #3081: anything but a read may change the session row: the memo of the last read goes first.
+            if operation not in self.READ_ONLY_OPERATIONS:
+                self._read_memo = None
+            # //// END Neoffice ////
             if self.failure:
                 raise WorkerPersistenceError(self.failure)
             if self.journal['pending']:

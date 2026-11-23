@@ -31,6 +31,10 @@ class RuntimeSessionCompressionMixin:
             ids = self._apply('compression.lineage', {'target': self.scope['session_id']})['readable_ids']
             if session_id not in ids:
                 raise WorkerPersistenceError('permission_denied')
+        # //// Neoffice — #3081: the own row, a repeated read, from memory when the profile asks for it (see RuntimeSessionStore).
+        if self.read_memo_enabled and session_id == self.scope['session_id']:
+            return self._read_own_row(session_id)
+        # //// END Neoffice ////
         return self._apply('compression.context', {'target': session_id})['session']
 
     def get_compression_lineage(self, session_id):

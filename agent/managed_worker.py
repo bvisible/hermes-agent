@@ -289,6 +289,31 @@ def outbox_dir(home, execution_id):
     return Path(home) / 'worker-outboxes' / name
 
 
+# //// Neoffice — #3081: the settings of a worker's start that our sync writes into the profile's `neoffice:` section, each only where a
+# //// site key is on (configs/startup_keys.py of the devops repository). Anything but the boolean True is off, and a `neoffice` that is not
+# //// a mapping is off, never an error: the section belongs to no upstream code.
+def neoffice_flag_on(config, name):
+    section = config.get('neoffice') if isinstance(config, dict) else None
+    return isinstance(section, dict) and section.get(name) is True
+
+
+def session_read_memo_on(config):
+    return neoffice_flag_on(config, 'session_read_memo')
+
+
+def version_cache_on(config):
+    return neoffice_flag_on(config, 'version_cache')
+
+
+def apply_startup_settings(store, config):
+    """Turn on, for this worker process, what the profile's config asks: the session read memo and the version cache."""
+    store.read_memo_enabled = session_read_memo_on(config)
+    if version_cache_on(config):
+        from hermes_cli import neoffice_version_cache
+        neoffice_version_cache.enable()
+# //// END Neoffice ////
+
+
 def discover_profile_mcp(policy):
     """The owner's MCP registry never crosses into this fresh interpreter; connect the profile's
     configured servers here, filtered to the frozen toolset selection, before tool discovery snapshots
@@ -348,6 +373,7 @@ def execute(frame, channel):
     # Store construction binds the delegation ledger before tool discovery.
     from gateway.session_policy import restore_policy, policy_scope, register_worker_hooks
     policy = restore_policy(frame['policy'])
+    apply_startup_settings(store, policy.config())  # //// Neoffice — #3081, see apply_startup_settings
     register_worker_hooks(policy)
     discover_profile_mcp(policy)
     from run_agent import AIAgent

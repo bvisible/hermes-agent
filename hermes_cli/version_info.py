@@ -302,7 +302,15 @@ def get_version_info() -> VersionInfo:
     if info is None:
         repo_dir = _resolve_repo_dir()
         if repo_dir is not None:
-            info = _git_version_info(repo_dir)
+            # //// Neoffice — #3081: a worker is a fresh interpreter per session and walked git (7 processes, ~0.35 s) at every start for a
+            # //// User-Agent. With the profile's `neoffice.version_cache` (see hermes_cli/neoffice_version_cache.py) the value is read from a
+            # //// file in the checkout's .git when its commit is still HEAD; off, read() and write() return at once and nothing else changes.
+            from hermes_cli import neoffice_version_cache
+            info = neoffice_version_cache.read(repo_dir)
+            if info is None:
+                info = _git_version_info(repo_dir)
+                neoffice_version_cache.write(repo_dir, info)
+            # //// END Neoffice ////
 
     # 3. Unknown — no stamp, no git
     if info is None:
