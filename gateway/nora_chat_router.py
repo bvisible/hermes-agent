@@ -3620,6 +3620,78 @@ def _is_bare_name(msg: str) -> bool:
 # //// END Neoffice ////
 
 
+# //// Neoffice — a request about a sequence of reminders goes to the pole that writes it (maintenance#3404).
+# //// The editor of a sequence (payment reminders, subscription reminders) takes a sentence, and the pole proposes its steps
+# //// with frappe_sequence_propose: compta for the payment reminders, ventes for the subscriptions, and only where the site
+# //// key nora_sequence_writer is on. Without a rule, such a request went where its other words led: « la lettre » to
+# //// support, « un e-mail » to support, « chaque mois » or « automatiquement » to the classifier (recurrent), « Peux-tu
+# //// préparer … ? » to DIRECT; of 20 invented requests the rules sent 5 to the right pole, 5 elsewhere and 10 to the
+# //// classifier (26.11). This rule only routes: it
+# //// decides nothing else, and it reads no site key and no other word. It plays only for a pole whose profile loads the tool
+# //// (tools.tool_search.eager, written by the sync where the key is on), so with the key off the routing is the one before
+# //// it. What is due wins (« les factures d'abonnement impayées » are compta's), then a subscription's word (« une séquence
+# //// de rappel avant le renouvellement des abonnements » is ventes'), then a reminder's; a numbering sequence never counts.
+_SEQUENCE_RE = re.compile(r"\bs[ée]quen(?:ces?|z(?:en)?|z[ae])\b", re.IGNORECASE)
+_SEQUENCE_NUMBERING_RE = re.compile(
+    r"\bnum[ée]rot\w*|\bnum[ée]ros?\b|\bnaming\b|\bnumbering\b|\bnummer\w*|\bnumerazion\w*", re.IGNORECASE
+)
+_SEQUENCE_DUE_RE = re.compile(
+    r"\bimpay\w*|\bunpaid\b|\boverdue\b|\bdunnings?\b|\bDUNN-|\bmahn\w*|\bzahlung\w*|\bsollecit\w*|\bfactur\w*|"
+    r"\binvoices?\b|\brechnung\w*|\bfattur\w*|\bpaiements?\b|\bpayments?\b|\bpagament\w*|\bretards?\b",
+    re.IGNORECASE,
+)
+_SEQUENCE_SUBSCRIPTION_RE = re.compile(
+    r"\babonn\w*|\babos?\b|\brenouvel\w*|\bsubscri\w*|\brenewals?\b|\bverl[äa]nger\w*|\babbonament\w*|\brinnov\w*",
+    re.IGNORECASE,
+)
+_SEQUENCE_REMINDER_RE = re.compile(
+    r"\brelanc\w*|\brappels?\b|\breminders?\b|\berinnerung\w*|\bpromemoria\b", re.IGNORECASE
+)
+_SEQUENCE_TOOL = "frappe_sequence_propose"
+_SEQUENCE_WRITERS: dict = {}  # pole -> ((the mtime and the size of its config.yaml), whether it loads the tool)
+
+
+def _writes_sequences(pole: str) -> bool:
+    """Whether the pole's profile loads the tool that proposes a sequence; False when it cannot be read.
+    Read once per change of the file, by its mtime and size, as _final_read_tools_of does."""
+    try:
+        from hermes_cli.profiles import get_profile_dir
+
+        path = get_profile_dir(pole) / "config.yaml"
+        stamp = (path.stat().st_mtime_ns, path.stat().st_size) if path.is_file() else None
+        kept = _SEQUENCE_WRITERS.get(pole)
+        if kept and kept[0] == stamp:
+            return kept[1]
+        holds = False
+        if stamp is not None:
+            import yaml
+
+            config = yaml.safe_load(path.read_text(encoding="utf-8"))
+            config = config if isinstance(config, dict) else {}
+            eager = ((config.get("tools") or {}).get("tool_search") or {}).get("eager") or []
+            holds = any(str(name).endswith("__" + _SEQUENCE_TOOL) for name in eager)
+        _SEQUENCE_WRITERS[pole] = (stamp, holds)
+        return holds
+    except Exception:  # noqa: BLE001 — a profile that cannot be read writes no sequence
+        return False
+
+
+def _sequence_pole(msg: str) -> Optional[str]:
+    """compta or ventes for a request about a sequence of reminders, when that pole writes sequences; None otherwise."""
+    if not _SEQUENCE_RE.search(msg) or _SEQUENCE_NUMBERING_RE.search(msg):
+        return None
+    if _SEQUENCE_DUE_RE.search(msg):
+        pole = "compta"
+    elif _SEQUENCE_SUBSCRIPTION_RE.search(msg):
+        pole = "ventes"
+    elif _SEQUENCE_REMINDER_RE.search(msg):
+        pole = "compta"
+    else:
+        return None
+    return pole if _writes_sequences(pole) else None
+# //// END Neoffice ////
+
+
 def _fast_path(msg: str, prior: Optional[dict]) -> Optional[str]:
     """Unambiguous keyword → pole/'DIRECT' without an LLM call; else None (→ LLM classify).
 
@@ -3712,6 +3784,13 @@ def _fast_path(msg: str, prior: Optional[dict]) -> Optional[str]:
     # _CAPABILITY_RE is deliberately narrow: short question, no figure, no e-mail, so a
     # real order ("crée le client X, contact@exemple.ch") never reaches this branch and a
     # data request ("peux-tu me dire le montant…") is not a capability question either.
+    # //// Neoffice — a request about a sequence of reminders, see _sequence_pole (#3404): before the letter, the capability
+    # //// question, the one-off reminder, the thread and the recurrence, each of which took one of them elsewhere.
+    _seq_pole = _sequence_pole(msg)
+    if _seq_pole:
+        logger.info("nora_chat_router: a sequence of reminders → %s (frappe_sequence_propose)", _seq_pole)
+        return _seq_pole
+    # //// END Neoffice ////
     # //// Neoffice — « peux-tu préparer une lettre à la gérance ? » is a letter to write, not a question about what NORA
     # //// can do (21.10): with its recipient it is real work, see _LETTER_TO_SOMEONE_RE.
     if _is_letter_request(msg) and _LETTER_TO_SOMEONE_RE.search(msg) and not _is_one_off_reminder(msg):
