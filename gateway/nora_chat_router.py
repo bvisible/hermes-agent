@@ -3418,6 +3418,41 @@ def _mailbox_hint(mailbox: dict) -> str:
     return _MAILBOX_HINT.format(view=view)
 
 
+# //// Neoffice — a turn from the drawer that opens beside a window of the desk (neoffice-maintenance#3430, plan 150 of the vault).
+# //// The drawer sends the window it was opened from (`window`: its id and its fields); the two tools that read it and propose
+# //// values for it are the orchestrator's alone (the chat's own server). Sent to a pole, « remplis cette fenêtre » never
+# //// reached them (14 of 18 on 27.11.2026, the others went to the fast answer). The surface counts only where nora let it
+# //// through and says so itself, as for the mailbox: it adds `window_key` where the site's key `nora_window_fill` is on and the
+# //// window carries an id of the drawer's own shape, and takes out any `window_key` a page wrote (nora.api.chat._with_window_key).
+# //// With the key off nora never adds the word, so the turn is classified as before; and a gateway that meets a window without
+# //// nora's word classifies it as before too. The decision is two exact facts, the word and the id's shape: no word of the
+# //// person's decides. What it fills, or only answers, is told by the line nora puts in the message (route_tokens); this hint
+# //// says only what that line cannot: the work of a pole is not the window's.
+_WINDOW_KEY = "nora_window_fill"
+_WINDOW_ID_RE = re.compile(r"^w-[0-9a-f]{16}$")
+
+
+def _window_of(page_context: Optional[dict]) -> Optional[dict]:
+    """The window of the desk a turn comes from, from a page context nora let through (`window_key`); None anywhere else.
+    Only the id's shape is checked and kept: never the title, never a field's value (they are the person's words)."""
+    if not isinstance(page_context, dict) or page_context.get("window_key") != _WINDOW_KEY:
+        return None
+    window = page_context.get("window")
+    window_id = window.get("id") if isinstance(window, dict) else None
+    if not isinstance(window_id, str) or not _WINDOW_ID_RE.match(window_id):
+        return None
+    return {"id": window_id}
+
+
+_WINDOW_HINT = (
+    "[Route: the person writes from the drawer that opens beside a window of the desk. Filling that window in, or answering "
+    "about it, is YOURS, with the two tools of the window and the rule of the line « The person opened you from a window » "
+    "of their message: do NOT call kanban_create for it. The work of a pole is not the window's, whatever window is open: an "
+    "invoice, a reminder, a payment, a report, a figure of the company is business as usual, kanban_create to its pole.]"
+)
+# //// END Neoffice ////
+
+
 # //// END Neoffice ////
 
 
@@ -5522,6 +5557,19 @@ def route_chat_message(
         and not _canned_text and not _one_off_reminder and not _deck_turn and not _sheet_turn and not _letter_turn
     )
     # //// END Neoffice ////
+    # //// Neoffice — the window of the desk the drawer was opened from (#3430), see _window_of: NORA's own turn, decided after
+    # //// every turn settled in code, as for the mailbox. The fast answer is still asked: a question about the window's data
+    # //// is answered in a few seconds there, and keeps that voice.
+    _window = _window_of(page_context) if _editor is None and _mailbox is None else None
+    _window_aside = bool(
+        _window is not None and prior and prior.get("asked") and _fast_path(message, prior) == prior.get("pole")
+    )
+    _window_turn = (
+        _window is not None and not _window_aside and _offer is None and not _note_request and not _space_turn
+        and not _owned_turn
+        and not _canned_text and not _one_off_reminder and not _deck_turn and not _sheet_turn and not _letter_turn
+    )
+    # //// END Neoffice ////
     if (  # //// Neoffice — never for a note (#1040) nor a space turn (step 3)
         not _note_request
         and not _space_turn
@@ -5591,6 +5639,17 @@ def route_chat_message(
             )
             if _again in POLES and _again != "support":
                 category, _mailbox_turn = _again, False
+    elif _window_turn:
+        category = "DIRECT"  # //// Neoffice — a window of the desk (#3430): NORA's own, classifier skipped ////
+        # //// Neoffice — a recurring request is the scheduled tasks' own path from a window too, as from the mailbox ////
+        if _RECUR_RE.search(message or "") and classify(
+            message,
+            call_llm_fn=call_llm_fn,
+            main_runtime=main_runtime,
+            prior=prior,
+            timeout=classify_timeout,
+        ) == "recurrent":
+            category, _window_turn = "recurrent", False
     else:
         category = classify(
             message,
@@ -5680,7 +5739,7 @@ def route_chat_message(
         category == "DIRECT"
         and _is_bare_name(message)
         and not (_canned_text or _note_request or _space_turn or _owned_turn or _editor_turn or _deck_turn
-                 or _sheet_turn or _mailbox_turn)  # //// Neoffice — #1573, 22.10, 23.10, #2743 (a sender's name)
+                 or _sheet_turn or _mailbox_turn or _window_turn)  # //// Neoffice — #1573, 22.10, 23.10, #2743 (a sender's name), #3430 (a value to fill)
     ):
         again = classify(
             message,
@@ -5694,7 +5753,7 @@ def route_chat_message(
         category = again if again in POLES else "ventes"
         logger.info("nora_chat_router: DIRECT → %s (a name typed alone)", category)
     # //// END Neoffice ////
-    if not (_owned_turn or _editor_turn or _letter_turn or _deck_turn or _sheet_turn or _mailbox_turn):  # //// Neoffice — the scheduled tasks (09.10), the document (#1573), a letter (21.10), a presentation (22.10), a workbook (23.10) and the mailbox (#2743) keep their place
+    if not (_owned_turn or _editor_turn or _letter_turn or _deck_turn or _sheet_turn or _mailbox_turn or _window_turn):  # //// Neoffice — the scheduled tasks (09.10), the document (#1573), a letter (21.10), a presentation (22.10), a workbook (23.10) and the mailbox (#2743) keep their place
         category = _pole_for_an_employee_record(category, message, deliver_extra)  # //// Neoffice — #843 ////
     # Remember this turn so the NEXT message resolves a follow-up in context. Track DIRECT
     # too (pole=None) so a follow-up to a greeting doesn't inherit a stale pole.
@@ -5863,6 +5922,7 @@ def route_chat_message(
                                      _FRESH_THREAD_HINT if _fresh_yes else None,
                                      _editor_hint(_editor) if _editor_turn else None,
                                      _mailbox_hint(_mailbox) if _mailbox_turn else None,  # //// Neoffice — #2743
+                                     _WINDOW_HINT if _window_turn else None,  # //// Neoffice — #3430
                                      _LETTER_HINT if _letter_turn else None,  # //// Neoffice — a letter (21.10)
                                      _deck_hint,  # //// Neoffice — a presentation (22.10), a report (05.11)
                                      _sheet_hint,  # //// Neoffice — a workbook, or whether one can be made (23.10)
