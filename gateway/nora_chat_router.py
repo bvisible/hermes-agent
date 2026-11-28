@@ -3462,6 +3462,14 @@ _WINDOW_HINT = (
 # //// is a pole's work from a customer's window and the window's own values from the reminder's. Without a window the prompt, the
 # //// fast path and the failure fallback are those of before, byte for byte (tests/gateway/test_nora_chat_router_window.py).
 _WINDOW_CHOICE_WORDS = ("fenetre", "fenêtre", "window")
+
+
+# //// Neoffice — « DIRECT », when the model's own word was « fenetre » for a turn from a window (#3430, 28.11): the window's path by
+# //// the model's choice, not a classifier that failed or said « direct ». A plain « DIRECT » to everything that compares or looks it
+# //// up; only the help rule below reads the difference (« Aidez-moi à remplir ce devis » is a request to fill, not a how-to).
+class _WindowChoice(str):
+    pass
+# //// END Neoffice ////
 _WINDOW_TITLE_CLEAN_RE = re.compile(r"[^\w .,'’()/:\-]")
 
 
@@ -4372,7 +4380,7 @@ def classify(
         if tok in ("direct", "aucun", "none"):
             return "DIRECT"
         if window is not None and tok in _WINDOW_CHOICE_WORDS:  # //// Neoffice — #3430, plan 154: the window's own path
-            return "DIRECT"
+            return _WindowChoice("DIRECT")  # //// Neoffice — said by the model's word, see _WindowChoice
     # Unrecognized output → safest is to let the agent handle it.
     logger.info("nora_chat_router: unrecognized classifier output %r → DIRECT", raw[:80])
     return "DIRECT"
@@ -5659,6 +5667,7 @@ def route_chat_message(
         and not _owned_turn
         and not _canned_text and not _one_off_reminder and not _deck_turn and not _sheet_turn and not _letter_turn
     )
+    _window_chosen = False  # //// Neoffice — set below when the model answers « fenetre » for a turn from a window (#3430, 28.11)
     # //// END Neoffice ////
     if (  # //// Neoffice — never for a note (#1040) nor a space turn (step 3)
         not _note_request
@@ -5744,6 +5753,7 @@ def route_chat_message(
         if category in POLES or category == "recurrent":
             _window_turn = False
         else:
+            _window_chosen = isinstance(category, _WindowChoice)  # //// Neoffice — the model's own « fenetre », see _WindowChoice
             category = "DIRECT"
         # //// END Neoffice ////
     else:
@@ -5802,6 +5812,10 @@ def route_chat_message(
         and help_request == "ask"
         and not (_canned_text or _note_request or _space_turn or _owned_turn or _editor_turn or _deck_turn
                  or _sheet_turn)  # //// Neoffice — 09.10, #1573, 22.10, 23.10
+        # //// Neoffice — nor a request the model chose the window for: « Aidez-moi à remplir ce devis » is read as help by nora and
+        # //// was sent to support (3 turns of 3 on osiris, 28.11, #3430) though the model had answered « fenetre ». A how-to the
+        # //// model did not choose the window for (« Comment je crée un client ? »: a pole, « direct », a failure) goes to support as before.
+        and not _window_chosen
     ):
         logger.info("nora_chat_router: DIRECT → support (a request for help, read by nora)")
         category = "support"

@@ -294,6 +294,31 @@ def test_a_request_for_help_from_a_window_still_goes_to_support(monkeypatch):
     assert decision["category"] == "support"
 
 
+def test_a_request_to_fill_the_window_that_nora_reads_as_help_stays_hers_when_the_model_chose_the_window(monkeypatch):
+    # « Aidez-moi à remplir ce devis » is what the button « Remplir avec Nora » of a new quotation sends: nora reads it as help
+    # (help_request "ask") and the model answers « fenetre ». It went to the support pole, 3 turns of 3 on osiris (28.11, #3430).
+    for word in ("fenetre", "fenêtre", "window"):
+        decision = _route(monkeypatch, "Aidez-moi à remplir ce devis.", call_llm_fn=_says(word), help_request="ask")
+        assert decision["category"] == "DIRECT" and decision["agent_hint"] == _HINT, word
+
+
+def test_a_how_to_the_model_did_not_choose_the_window_for_still_goes_to_support(monkeypatch):
+    # #1174: a help request is never left to the orchestrator alone. The model's own « fenetre » is the only word that keeps it hers.
+    for word in ("direct", "aucun", "none"):
+        decision = _route(monkeypatch, "Comment je crée un client ?", call_llm_fn=_says(word), help_request="ask")
+        assert decision["category"] == "support", word
+
+
+def test_a_help_request_the_model_names_a_pole_for_goes_to_that_pole_even_from_a_window(monkeypatch):
+    decision = _route(monkeypatch, "Comment faire une facture ?", call_llm_fn=_says("ventes"), help_request="ask")
+    assert decision["category"] == "ventes"
+
+
+def test_the_choice_of_the_window_is_a_plain_direct_to_everything_that_compares_it():
+    word = R._WindowChoice("DIRECT")
+    assert word == "DIRECT" and word in {"DIRECT"} and word not in R.POLES and isinstance(word, str)
+
+
 def test_a_name_typed_alone_is_a_value_to_fill_and_stays_hers(monkeypatch):
     decision = _route(monkeypatch, "Dupont", call_llm_fn=_says("fenetre"))
     assert decision["category"] == "DIRECT" and decision["agent_hint"] == _HINT
