@@ -3452,6 +3452,42 @@ _WINDOW_HINT = (
 )
 # //// END Neoffice ////
 
+# //// Neoffice — the classifier is asked again about a turn from a window (neoffice-maintenance#3430, plan 154 of the vault,
+# //// 28.11.2026). Keeping the whole turn for the orchestrator (plan 150) filled the windows, but the orchestrator, handed the work
+# //// of a pole, declined it, failed or filled the window instead: the invoice and the hours were lost, the reminder went to its
+# //// pole by a detour (G6 of the replay). The classifier knows the poles: it gets the turn back with one choice more, « fenetre »,
+# //// offered only where the two exact facts of _window_of hold; « fenetre » is the turn's own path (DIRECT with the window's
+# //// instruction), any pole is that pole as anywhere. The window's title goes to the classifier alone, cleaned (it is the page's
+# //// word), never to the agent. The keyword fast path (_fast_path) is not used for such a turn: « prépare un rappel de paiement »
+# //// is a pole's work from a customer's window and the window's own values from the reminder's. Without a window the prompt, the
+# //// fast path and the failure fallback are those of before, byte for byte (tests/gateway/test_nora_chat_router_window.py).
+_WINDOW_CHOICE_WORDS = ("fenetre", "fenêtre", "window")
+_WINDOW_TITLE_CLEAN_RE = re.compile(r"[^\w .,'’()/:\-]")
+
+
+def _window_title(page_context: Optional[dict]) -> str:
+    """The title of the window of a turn _window_of accepts, cleaned and cut for the classifier's prompt; '' when it has none."""
+    if _window_of(page_context) is None:
+        return ""
+    title = page_context["window"].get("title")
+    if not isinstance(title, str):
+        return ""
+    return " ".join(_WINDOW_TITLE_CLEAN_RE.sub(" ", title).split())[:60]
+
+
+def _window_choice_line(title: str) -> str:
+    """What the classifier is told about a turn from a window, ahead of the message."""
+    named = f" « {title} »" if title else ""
+    return (
+        f"[La personne écrit depuis le tiroir de Nora, ouvert à côté d'une fenêtre de saisie du bureau{named}. "
+        "Pour ce message, un mot de plus est permis : « fenetre ». Réponds « fenetre » si elle te demande de créer, de remplir, "
+        "de compléter ou de corriger CE QUE CETTE FENÊTRE SERT À SAISIR (la fiche ou le document de la fenêtre, même sans dire "
+        "« cette fenêtre »), ou si elle pose une question sur cette fenêtre, ses champs ou ce qu'il y manque. Si elle te demande "
+        "un AUTRE travail de Neoffice (préparer ou envoyer un autre document, relancer, lire un chiffre ou des heures), réponds "
+        "par le pôle qui le fait, comme sans fenêtre.]"
+    )
+# //// END Neoffice ////
+
 
 # //// END Neoffice ////
 
@@ -4160,6 +4196,7 @@ def classify(
     page_doctype: Optional[str] = None,  # //// Neoffice — failure fallback, see _DOCTYPE_POLES
     exclude_direct: bool = False,  # //// Neoffice — asked again for a pole, see _WHERE_TO_FIND_RE
     exclude_reason: Optional[str] = None,  # //// Neoffice — why, when not a where-to-find (see _is_bare_name)
+    window: Optional[str] = None,  # //// Neoffice — the cleaned title of the window the turn comes from, '' for none; see _window_choice_line
 ) -> str:
     """Return a pole in :data:`POLES`, or ``"DIRECT"``.
 
@@ -4177,7 +4214,8 @@ def classify(
         return "DIRECT"
     # Latency: obvious messages skip the ~1s LLM call → the ack lands instantly.
     # //// Neoffice — asked again for a pole: the rules and the page already answered (exclude_direct)
-    fast = None if exclude_direct else _fast_path(msg, prior)
+    # //// Neoffice — nor for a turn from a window: the model reads the window sentence (see _window_choice_line)
+    fast = None if (exclude_direct or window is not None) else _fast_path(msg, prior)
     if fast:
         logger.info("nora_chat_router: keyword fast-path → %s (no LLM call)", fast)
         return fast
@@ -4210,6 +4248,10 @@ def classify(
             "[Ce message demande OÙ trouver quelque chose dans Neoffice : 'direct' est exclu, "
             "réponds par le pôle de son sujet.]")) + "\n" + user_content
     # //// END Neoffice ////
+    # //// Neoffice — a turn from a window of the desk: one choice more, see _window_choice_line (#3430, plan 154)
+    if window is not None:
+        user_content = _window_choice_line(window) + "\n" + user_content
+    # //// END Neoffice ////
     messages = [
         {"role": "system", "content": _CLASSIFIER_SYSTEM},
         {"role": "user", "content": user_content},
@@ -4234,7 +4276,8 @@ def classify(
         # //// orchestrator). With the one-word reminder it answered the pole six times in six.
         if not raw:
             retry = [messages[0], {"role": "user", "content": (
-                f"{user_content}\n[Réponds par un seul mot parmi : {', '.join(sorted(POLES))}, direct.]")}]
+                f"{user_content}\n[Réponds par un seul mot parmi : {', '.join(sorted(POLES))}, direct"
+                f"{', fenetre' if window is not None else ''}.]")}]  # //// Neoffice — #3430, plan 154
             resp = call_llm_fn(
                 task="nora_chat_routing",
                 messages=retry,
@@ -4255,6 +4298,11 @@ def classify(
         # //// compta answered its follow-up with nothing. Staying put is strictly better:
         # //// the prior pole was chosen by a classification that DID succeed. With no
         # //// prior, DIRECT remains the safe default (never drop a message).
+        # //// Neoffice — a turn from a window falls to its own path, not to the pole of the turn before (#3430, plan 154)
+        if window is not None:
+            logger.warning("nora_chat_router: classifier failed for a turn from a window, DIRECT: %s", exc)
+            return "DIRECT"
+        # //// END Neoffice ////
         fallback = (prior or {}).get("pole")
         if fallback in POLES:
             logger.warning(
@@ -4282,6 +4330,8 @@ def classify(
         if tok in POLES:
             return tok
         if tok in ("direct", "aucun", "none"):
+            return "DIRECT"
+        if window is not None and tok in _WINDOW_CHOICE_WORDS:  # //// Neoffice — #3430, plan 154: the window's own path
             return "DIRECT"
     # Unrecognized output → safest is to let the agent handle it.
     logger.info("nora_chat_router: unrecognized classifier output %r → DIRECT", raw[:80])
@@ -5640,16 +5690,22 @@ def route_chat_message(
             if _again in POLES and _again != "support":
                 category, _mailbox_turn = _again, False
     elif _window_turn:
-        category = "DIRECT"  # //// Neoffice — a window of the desk (#3430): NORA's own, classifier skipped ////
-        # //// Neoffice — a recurring request is the scheduled tasks' own path from a window too, as from the mailbox ////
-        if _RECUR_RE.search(message or "") and classify(
+        # //// Neoffice — a window of the desk (#3430, plan 154): the classifier is asked, with one choice more (« fenetre »,
+        # //// classify's `window`). « fenetre » and « direct » are the turn's own path (NORA, with the window's instruction); a
+        # //// pole is that pole, and a recurring request the scheduled tasks' own path, as anywhere. A failure is the turn's own path.
+        category = classify(
             message,
             call_llm_fn=call_llm_fn,
             main_runtime=main_runtime,
             prior=prior,
             timeout=classify_timeout,
-        ) == "recurrent":
-            category, _window_turn = "recurrent", False
+            window=_window_title(page_context),
+        )
+        if category in POLES or category == "recurrent":
+            _window_turn = False
+        else:
+            category = "DIRECT"
+        # //// END Neoffice ////
     else:
         category = classify(
             message,
