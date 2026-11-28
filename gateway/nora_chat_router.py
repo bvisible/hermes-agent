@@ -4185,6 +4185,46 @@ def _page_document_pole(message: str, page_doctype: Optional[str]) -> Optional[s
 # //// END Neoffice ////
 
 
+# //// Neoffice — a table's bill put on a hotel room (28.11.2026, NeoHôtel lot 6): « mets la table 5 sur la chambre 12 ». The classifier answered
+# //// 'direct' to the sentence, the orchestrator made the task itself and no pole was remembered (_LAST_ROUTE): the person's « oui » then went
+# //// 'direct' as well, an empty promise, nothing written (seen on osiris), as it did for the shopping list, the menus and the recipes (the lines
+# //// of the restaurant above). Named to the classifier, the first turn is routed by the router, the question stays the pole's
+# //// (_question_waiting) and the yes reaches it. Said only where the restaurant pole holds the tool, that is where the site key
+# //// nora_resto_room_charge was on at the last sync (the sync lists the tool among the pole's loaded tools only then): with the key off the
+# //// prompt is the one of before, to the byte. To remove when the classifier names it without it (the line stays as measured on the 481 requests).
+_ROOM_CHARGE_TOOL = "frappe_resto_room_charge_propose"
+_ROOM_CHARGE_ANCHOR = "- support : emails ("
+_ROOM_CHARGE_LINE = (
+    "  Et mettre la note d'une TABLE sur la CHAMBRE d'un client logé à l'hôtel (« mets la table 5 sur la chambre 12 », "
+    "« porte la 3 sur la chambre de Mme Dupont », « la table du fond sur la 204 »). Jamais une tâche récurrente.\n"
+)
+_room_charge_seen: dict = {"stamp": None, "held": False}
+
+
+def _resto_holds_the_room_charge() -> bool:
+    """Whether the restaurant pole of this instance loads the room-charge tool (its profile's config.yaml names it). Never raises."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        path = get_hermes_home() / "profiles" / "resto" / "config.yaml"
+        stamp = path.stat().st_mtime_ns
+        if _room_charge_seen["stamp"] != stamp:
+            _room_charge_seen.update(stamp=stamp, held=_ROOM_CHARGE_TOOL in path.read_text(encoding="utf-8"))
+        return bool(_room_charge_seen["held"])
+    except Exception:  # no profile, no file, unreadable: the prompt of before
+        return False
+
+
+def _classifier_system() -> str:
+    """The classifier's prompt: `_CLASSIFIER_SYSTEM`, and the line of the room charge where the restaurant pole holds that tool."""
+    if _ROOM_CHARGE_ANCHOR in _CLASSIFIER_SYSTEM and _resto_holds_the_room_charge():
+        return _CLASSIFIER_SYSTEM.replace(_ROOM_CHARGE_ANCHOR, _ROOM_CHARGE_LINE + _ROOM_CHARGE_ANCHOR, 1)
+    return _CLASSIFIER_SYSTEM
+
+
+# //// END Neoffice ////
+
+
 def classify(
     message: str,
     *,
@@ -4253,7 +4293,7 @@ def classify(
         user_content = _window_choice_line(window) + "\n" + user_content
     # //// END Neoffice ////
     messages = [
-        {"role": "system", "content": _CLASSIFIER_SYSTEM},
+        {"role": "system", "content": _classifier_system()},  # //// Neoffice — see _classifier_system ////
         {"role": "user", "content": user_content},
     ]
     try:
