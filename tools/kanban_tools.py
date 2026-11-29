@@ -997,36 +997,17 @@ def _neoffice_preview_guard_rejection(session_id: Optional[str], handoff: str) -
 # //// a long number: DUN-2026-00001, ACC-SINV-2026-00012, CRM-LEAD-2026-00012) that the handoff cites must appear
 # //// in a tool result of this worker's session, or in what the person wrote (the task's own text). Recognising
 # //// a printed identifier is a use of words rule N1 allows; nothing here decides what the answer says.
-# //// Behind the site key nora_cited_names_guard, off by default (rule N4): off, nothing is read and nothing
-# //// changes. Like the preview guard, a session that cannot be read is no evidence and lets the handoff through,
-# //// and the auto-complete net (no session id) is not held.
+# //// No site key since 29.11.2026: nora_cited_names_guard is retired (decision of 29.11 after the independent
+# //// review of 28.11, neoffice-maintenance#3474) and the guard holds on every instance. Like the preview guard,
+# //// a session that cannot be read is no evidence and lets the handoff through, and the auto-complete net (no
+# //// session id) is not held.
 _NEOFFICE_DOCUMENT_NAME = re.compile(r"\b[A-Z]{2}[A-Z0-9]{0,8}(?:-[A-Z][A-Z0-9]{1,9})*-\d{4,}(?:-[0-9A-Z]{1,8})*\b")
-_NEOFFICE_SITE_CONFIG = "/home/neoffice/frappe-bench/sites/prod.local/site_config.json"
-
-
-def _neoffice_site_key_on(name: str) -> bool:
-    """A site_config key of this instance, read as frappe's cint reads it: absent, unreadable or not 1 is off.
-
-    The site's own site_config.json, as scripts/hermes-poc/configs/keyed.py reads it for the keyed profiles."""
-    path = os.environ.get("SITE_CONFIG") or _NEOFFICE_SITE_CONFIG
-    try:
-        with open(path, encoding="utf-8") as fh:
-            conf = json.load(fh)
-    except Exception:  # noqa: BLE001 — no site_config: every key is off
-        return False
-    value = conf.get(name) if isinstance(conf, dict) else None
-    if isinstance(value, bool):
-        return value
-    try:
-        return int(float(str(value).strip())) == 1
-    except (TypeError, ValueError):
-        return False
 
 
 def _neoffice_cited_names_rejection(session_id: Optional[str], handoff: str) -> Optional[str]:
     """Rejection text when the handoff cites a document name that no tool returned, else None."""
-    if not _neoffice_site_key_on("nora_cited_names_guard"):
-        return None
+    # //// Neoffice — removed the site key nora_cited_names_guard (retired on 29.11.2026, neoffice-maintenance#3474): the
+    # //// guard holds on every instance, and _neoffice_site_key_on, read by nothing else, went with it.
     names = sorted(set(_NEOFFICE_DOCUMENT_NAME.findall(handoff or "")))
     if not names or not session_id:
         return None

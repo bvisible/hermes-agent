@@ -3,9 +3,9 @@
 right to write a Dunning, and handed off « Le rappel DUN-2026-00001 (… 2 factures, 1'250.00 CHF) n'a pas pu être
 envoyé … Il reste en brouillon »: nothing of it existed (neoffice-maintenance#2675).
 
-Where the site key nora_cited_names_guard is on, kanban_complete refuses a handoff that names a document no tool of
-the worker's session returned and the person did not write. Off, nothing is read and nothing changes. The chain of
-the 13.11 is rebuilt here with invented names.
+kanban_complete refuses a handoff that names a document no tool of the worker's session returned and the person did
+not write, on every instance: the site key nora_cited_names_guard is retired on 29.11.2026 (neoffice-maintenance#3474)
+and nothing reads it. The chain of the 13.11 is rebuilt here with invented names.
 """
 import json
 
@@ -27,7 +27,7 @@ def _row(result: dict, tool: str = TOOL) -> str:
 
 @pytest.fixture
 def site(monkeypatch, tmp_path):
-    """The instance's site_config.json, with or without the key."""
+    """The instance's site_config.json, with or without the retired key (read by nothing)."""
     path = tmp_path / "site_config.json"
 
     def set_key(value=None):
@@ -117,26 +117,9 @@ def test_a_handoff_without_a_document_name_is_untouched(site, session, handoff):
     assert kt._neoffice_cited_names_rejection(sid, handoff) is None
 
 
-@pytest.mark.parametrize("value", [None, 0, "0", "", "yes", False, 2])
-def test_key_off_nothing_is_read(site, session, monkeypatch, value):
-    """Off: the invented handoff goes through as before, and the session store is never opened."""
-    import hermes_state
-
-    from tools import kanban_tools as kt
-
-    site(value)
-    sid, add = session
-    add("tool", _row(REFUSAL))
-
-    def never(*_a, **_k):
-        raise AssertionError("the session store was read with the key off")
-
-    monkeypatch.setattr(hermes_state, "SessionDB", never)
-    assert kt._neoffice_cited_names_rejection(sid, INVENTED) is None
-
-
-@pytest.mark.parametrize("value", [1, "1", True, 1.0])
-def test_key_on_as_frappe_reads_it(site, session, value):
+@pytest.mark.parametrize("value", [None, 0, "0", "", False, 1])
+def test_the_retired_key_holds_nothing_back(site, session, value):
+    """Absent, at 0 or at 1, the retired key changes nothing: the invented handoff is refused."""
     from tools import kanban_tools as kt
 
     site(value)
@@ -145,12 +128,13 @@ def test_key_on_as_frappe_reads_it(site, session, value):
     assert kt._neoffice_cited_names_rejection(sid, INVENTED) is not None
 
 
-def test_no_site_config_is_off(monkeypatch, tmp_path, session):
+def test_no_site_config_still_holds_the_handoff(monkeypatch, tmp_path, session):
     from tools import kanban_tools as kt
 
     monkeypatch.setenv("SITE_CONFIG", str(tmp_path / "absent.json"))
     sid, add = session
-    assert kt._neoffice_cited_names_rejection(sid, INVENTED) is None
+    add("tool", _row(REFUSAL))
+    assert kt._neoffice_cited_names_rejection(sid, INVENTED) is not None
 
 
 def test_no_session_is_no_evidence(site):
