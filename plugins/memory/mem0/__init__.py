@@ -315,6 +315,82 @@ def _neoffice_raw_turns_past(points: list, cutoff) -> list:
 # //// END Neoffice ////
 
 
+# //// Neoffice — the prefetch's memories reranked by a cross-encoder (30.11.2026, maintenance#3541). The vector search
+# //// ranks a memory by its closeness to the question alone; a reranker reads the question and the memory together.
+# //// Measured on osiris (40 memories, a question written for each): the right memory first 26 -> 33 times out of 40
+# //// when the bge reranker on the box reorders the vector search's best candidates, 82 ms from an instance on a kept
+# //// connection. Only where mem0.json carries a `neoffice_rerank` block (configure.sh writes it where the site key
+# //// nora_memory_rerank is switched on); without it the prefetch is exactly as before. The vector floor
+# //// (recall_min_score) still applies first; an optional `min_score` also drops what the reranker scores below it.
+# //// Any failure, or an answer later than `timeout_ms`, keeps the vector order. mem0_search and the poles'
+# //// memory_recall are not reranked.
+_NEOFFICE_RERANK_CLIENT = None
+
+
+def _neoffice_rerank_config(block) -> Optional[dict]:
+    """The `neoffice_rerank` block of mem0.json when whole (a url and a key), or None: the prefetch as before."""
+    if not isinstance(block, dict) or not block.get("url") or not block.get("api_key"):
+        return None
+
+    def _positive(name: str, default: int) -> int:
+        try:
+            return max(1, int(block.get(name, default)))
+        except (TypeError, ValueError):
+            return default
+
+    try:  # the reranker's own scale (llama.cpp returns the model's raw score): no floor unless one is written
+        min_score = None if block.get("min_score") is None else float(block["min_score"])
+    except (TypeError, ValueError):
+        min_score = None
+    return {"url": str(block["url"]).rstrip("/"), "api_key": str(block["api_key"]),
+            "candidates": _positive("candidates", 20), "keep": _positive("keep", 10),
+            "timeout_ms": _positive("timeout_ms", 300), "min_score": min_score}
+
+
+def _neoffice_rerank_post(cfg: dict, payload: dict) -> dict:
+    """One call to the reranker (llama.cpp /rerank), on a connection kept open: a new TLS handshake per turn cost
+    ~40 ms from osiris (96 ms median against 81)."""
+    global _NEOFFICE_RERANK_CLIENT
+    import httpx
+
+    if _NEOFFICE_RERANK_CLIENT is None:
+        _NEOFFICE_RERANK_CLIENT = httpx.Client()
+    reply = _NEOFFICE_RERANK_CLIENT.post(cfg["url"] + "/rerank", json=payload,
+                                         headers={"Authorization": "Bearer " + cfg["api_key"]},
+                                         timeout=cfg["timeout_ms"] / 1000)
+    reply.raise_for_status()
+    return reply.json()
+
+
+def _neoffice_reranked(query: str, items, cfg: Optional[dict], post=None):
+    """`items` (the vector search's candidates, best first) in the reranker's order, the best `cfg["keep"]` of them,
+    without those it scores under `cfg["min_score"]` when one is set. Without `cfg`, `items` untouched; on any
+    failure, the first `keep` in the order given."""
+    if not cfg:
+        return items
+    items, keep = list(items or []), cfg["keep"]
+    if len(items) < 2:
+        return items[:keep]
+    try:
+        reply = (post or _neoffice_rerank_post)(cfg, {"query": query, "top_n": len(items),
+                                                      "documents": [str(i.get("memory") or "") for i in items]})
+        out, seen = [], set()
+        for res in sorted(reply["results"], key=lambda r: float(r["relevance_score"]), reverse=True):
+            index = int(res["index"])
+            if index in seen or not 0 <= index < len(items):
+                continue
+            seen.add(index)
+            out.append({**items[index], "rerank_score": float(res["relevance_score"])})
+        if cfg.get("min_score") is not None:
+            out = [item for item in out if item["rerank_score"] >= cfg["min_score"]]
+        out += [item for index, item in enumerate(items) if index not in seen]  # a reply that left some out
+        return out[:keep]
+    except Exception as exc:  # the recall never fails for its reranker: the vector order stays
+        logger.warning("Mem0 prefetch rerank failed, vector order kept: %s", type(exc).__name__)
+        return items[:keep]
+# //// END Neoffice ////
+
+
 def _neoffice_above_recall_floor(items: list, floor: float) -> list:
     """The results worth injecting: a score at the floor or above; a result without a score stays (the platform's may have none)."""
     kept = []
@@ -648,6 +724,9 @@ class Mem0MemoryProvider(MemoryProvider):
         except (TypeError, ValueError):
             self._neoffice_recall_floor = _NEOFFICE_RECALL_MIN_SCORE
         # //// END Neoffice ////
+        # //// Neoffice — the prefetch's reranker (30.11, #3541, see _neoffice_reranked): None without the block.
+        self._neoffice_rerank_cfg = _neoffice_rerank_config(cfg.get("neoffice_rerank"))
+        # //// END Neoffice ////
         # //// Neoffice — shared company-scope memory. A scope="company" fact
         # lands in ONE shared bucket (user_id=company_id) so EVERY user of the
         # instance sees it; personal facts stay per-user and reads merge both.
@@ -785,9 +864,16 @@ class Mem0MemoryProvider(MemoryProvider):
             # //// Upstream searches self._user_id only, so a scope="company" fact would be
             # //// invisible to the very prefetch that primes the system prompt. Drop when
             # //// upstream supports a shared bucket of its own.
+            # //// Neoffice — with the reranker (#3541, see _neoffice_reranked): its candidates, the vector floor,
+            # //// then the reranker's order and the best `keep`. Without the block: 10 results, as before.
+            rerank_cfg = getattr(self, "_neoffice_rerank_cfg", None)
+            top_k = rerank_cfg["candidates"] if rerank_cfg else 10
             results = self._try(
-                lambda: self._merged_search(backend, query, top_k=10, rerank=True),
+                lambda: self._merged_search(backend, query, top_k=top_k, rerank=True),  # //// Neoffice: top_k ////
                 logger.debug, "Mem0 prefetch failed: %s")
+            if rerank_cfg:  # //// Neoffice — the reranker (#3541) ////
+                results = _neoffice_reranked(
+                    query, _neoffice_above_recall_floor(results, self._neoffice_recall_floor), rerank_cfg)
             # //// END Neoffice ////
             # //// Neoffice — one line per fact (see _neoffice_distinct_facts), the prefetch only:
             # //// mem0_search and mem0_list keep every copy, so a correction reaches them all.
