@@ -593,9 +593,19 @@ async def _spawn_registered_worker(authority, ref, row):
         from gateway.session_worker_spawn import acquire_process
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
-        process = await acquire_process(subprocess.Popen, [sys.executable, '-m', 'agent.managed_worker'],
-            cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
+        # //// Neoffice — #3574: the interpreter the chat router launched for this profile, when it was started with this very
+        # //// argv, cwd, env and stderr mode (gateway/neoffice_worker_head_start.py); None (always, with the flag off) = spawn as before.
+        try:
+            from gateway.neoffice_worker_head_start import take as _take_head_start
+            process = _take_head_start(authority.profile_id, [sys.executable, '-m', 'agent.managed_worker'], cwd, env,
+                                       log_path is not None)
+        except Exception:  # a head start that fails costs the spawn nothing: it goes on as before
+            process = None
+        if process is None:
+            process = await acquire_process(subprocess.Popen, [sys.executable, '-m', 'agent.managed_worker'],
+                cwd=cwd, stdin=subprocess.PIPE, env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL if log_path is None else subprocess.PIPE, **WORKER_POPEN)
+        # //// END Neoffice ////
     except asyncio.CancelledError:
         # acquire_process owns late-child cleanup; no bootstrap or reservation was sent.
         spawning.pop(ref.session_id, None)

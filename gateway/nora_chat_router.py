@@ -6112,6 +6112,19 @@ def route_chat_message(
         session_chat_id, conversation_id, _de_cid or None, _unified_cid,
     )
 
+    # //// Neoffice — #3574: the pole is chosen; its worker interpreter starts now, while the fast path below is waited for
+    # //// (gateway/neoffice_worker_head_start.py; nothing is started unless the pole's config has worker_head_start: true).
+    _head_start = category if category in POLES else None
+    if _head_start:
+        try:
+            from gateway import neoffice_worker_head_start
+
+            neoffice_worker_head_start.launch(_head_start)
+        except Exception as _head_start_exc:  # never costs the turn: it goes on as before, nothing to throw away later
+            logger.warning("nora_chat_router: worker head start unavailable: %s", _head_start_exc)
+            _head_start = None
+    # //// END Neoffice ////
+
     # //// Neoffice — DETERMINISTIC FAST-PATH for simple data reads. Before spawning a
     # worker (Gemma 12b fumbles tool filters → loops 13-25× → ~25s + an apology), try the
     # nora fast_answer engine: ONE structured-intent LLM call + a Frappe query in CODE
@@ -6136,6 +6149,8 @@ def route_chat_message(
                 "nora_chat_router: FAST-ANSWER chat=%s → %s delivered=%s",
                 session_chat_id, category, _fa_delivered,
             )
+            if _head_start:  # //// Neoffice — #3574: no task will take the launched worker: thrown away now ////
+                neoffice_worker_head_start.discard(_head_start)
             return {
                 "routed": True, "category": category, "ack": _fa_text,
                 "task_id": None, "fast": True, "ack_delivered": _fa_delivered,

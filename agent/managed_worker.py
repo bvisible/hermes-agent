@@ -476,9 +476,30 @@ def hello():
     return {'pid': me.pid, 'birth': worker_birth(me), 'ancestors': [p.pid for p in me.parents()[:3]]}
 
 
+# //// Neoffice — #3574: an interpreter the chat router launched ahead (gateway/neoffice_worker_head_start.py) imports these while
+# //// the task is being made. Third-party only: no module of this tree loads before the adopted process authority (the rule above).
+PRELOAD_ENV = 'HERMES_MANAGED_WORKER_PRELOAD'
+PRELOAD_MODULES = ('openai', 'openai.resources.chat', 'mcp', 'mcp.client.stdio', 'mcp.client.session', 'httpx', 'pydantic', 'yaml')
+
+
+def preload_third_party():
+    """Import the SDKs every pole worker imports after its adoption; a module that is missing is skipped, never an error."""
+    import importlib
+    for name in PRELOAD_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:  # the worker imports it again where it needs it, as before
+            pass
+# //// END Neoffice ////
+
+
 def main():
     channel = WorkerChannel(os.fdopen(os.dup(sys.stdout.fileno()), 'wb', buffering=0))  # windows-footgun: ok — binary frames
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    # //// Neoffice — #3574: only a launched-ahead interpreter carries the variable; it is removed before anything else reads the env
+    if os.environ.pop(PRELOAD_ENV, None) == '1':
+        preload_third_party()
+    # //// END Neoffice ////
     # This process's own stderr only, never the channel. The owner drains it into the profile's
     # private managed-worker.log, redacting each line (patterns plus this worker's launch key and
     # assignment secret) before it reaches disk; this process never opens a profile log itself.
