@@ -391,6 +391,51 @@ def _neoffice_reranked(query: str, items, cfg: Optional[dict], post=None):
 # //// END Neoffice ////
 
 
+# //// Neoffice — one embedding of the question per recall (01.12.2026, maintenance#3541). The recall searches the
+# //// person's bucket, then the company's (_merged_search), and mem0's Memory.search embeds the query each time: the
+# //// same question went twice to the embedding server. Measured from osiris on 30 real questions: the recall took
+# //// 137 ms median, two embedding calls of 59 ms each (edge and tunnel included) and two Qdrant searches of 4 ms.
+# //// The vector of a search is kept a short while and given back for the same text; adds and updates are never
+# //// cached (a memory written is always embedded). Same text, same vector: what Nora reads does not change.
+_NEOFFICE_SEARCH_EMBED_TTL_S = 60.0
+_NEOFFICE_SEARCH_EMBED_SIZE = 32
+
+
+def _neoffice_memoize_search_embeddings(memory) -> bool:
+    """Wrap ``memory.embedding_model.embed`` so a search embedding is computed once per text within the TTL.
+
+    Returns True when wrapped, False when there is no embedding model or it is already wrapped."""
+    from collections import OrderedDict
+
+    model = getattr(memory, "embedding_model", None)
+    if model is None or getattr(model, "_neoffice_search_memo", False):
+        return False
+    original = model.embed
+    cache, lock = OrderedDict(), threading.Lock()
+
+    def embed(text, memory_action=None):
+        if memory_action != "search" or not isinstance(text, str):
+            return original(text, memory_action)
+        now = time.monotonic()
+        with lock:
+            hit = cache.get(text)
+            if hit is not None and now - hit[0] < _NEOFFICE_SEARCH_EMBED_TTL_S:
+                cache.move_to_end(text)
+                return list(hit[1])
+        vector = original(text, memory_action)
+        with lock:
+            cache[text] = (now, list(vector))
+            cache.move_to_end(text)
+            while len(cache) > _NEOFFICE_SEARCH_EMBED_SIZE:
+                cache.popitem(last=False)
+        return vector
+
+    model.embed = embed
+    model._neoffice_search_memo = True
+    return True
+# //// END Neoffice ////
+
+
 def _neoffice_above_recall_floor(items: list, floor: float) -> list:
     """The results worth injecting: a score at the floor or above; a result without a score stays (the platform's may have none)."""
     kept = []
@@ -656,6 +701,7 @@ class Mem0MemoryProvider(MemoryProvider):
                     if cached is not None:
                         return cached
                     backend = _LockedBackend(OSSBackend(oss_cfg))
+                    _neoffice_memoize_search_embeddings(getattr(backend, "_memory", None))  # //// Neoffice — see the function ////
                     _OSS_BACKEND_SINGLETON[cache_key] = backend
                     logger.info(
                         "Mem0 OSS backend built once as process singleton — "
