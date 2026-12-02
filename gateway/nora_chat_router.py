@@ -3444,6 +3444,21 @@ def _window_of(page_context: Optional[dict]) -> Optional[dict]:
     return {"id": window_id}
 
 
+# //// Neoffice — Nora's line in a window (neoffice-maintenance#3601, 01.12.2026). Where the site's key `nora_window_line` is on
+# //// as well, nora adds `line_key` beside `window_key` (nora.api.chat._with_window_key; a word no page writes). The classifier
+# //// then gets the window's choice line v2: a question about what the window takes in (its client, its object, the work it
+# //// prepares: tasks, duration, material) is « fenetre » too. With the line of before, « Quelles tâches ajouter pour ce service
+# //// annuel ? » and « Combien de temps prévoir ? » went to the projet pole, which cannot see the window (osiris, 01.12: 7
+# //// questions and 4 controls, 8 of 11 as expected with v1, 11 of 11 with v2). Without `line_key` the prompt is the one of
+# //// before, byte for byte (tests/gateway/test_nora_chat_router_window_line.py).
+_LINE_KEY = "nora_window_line"
+
+
+def _window_line_of(page_context: Optional[dict]) -> bool:
+    """True for a turn from a window (_window_of) whose context nora marked with `line_key`; False anywhere else."""
+    return _window_of(page_context) is not None and page_context.get("line_key") == _LINE_KEY
+
+
 _WINDOW_HINT = (
     "[Route: the person writes from the drawer that opens beside a window of the desk. Filling that window in, or answering "
     "about it, is YOURS, with the two tools of the window and the rule of the line « The person opened you from a window » "
@@ -3483,9 +3498,19 @@ def _window_title(page_context: Optional[dict]) -> str:
     return " ".join(_WINDOW_TITLE_CLEAN_RE.sub(" ", title).split())[:60]
 
 
-def _window_choice_line(title: str) -> str:
-    """What the classifier is told about a turn from a window, ahead of the message."""
+def _window_choice_line(title: str, line: bool = False) -> str:
+    """What the classifier is told about a turn from a window, ahead of the message (`line`: see _window_line_of)."""
     named = f" « {title} »" if title else ""
+    if line:  # //// Neoffice — v2 where nora says its line is on (#3601), see _window_line_of
+        return (
+            f"[La personne écrit depuis le tiroir de Nora, ouvert à côté d'une fenêtre de saisie du bureau{named}. "
+            "Pour ce message, un mot de plus est permis : « fenetre ». Réponds « fenetre » si elle te demande de créer, de remplir, "
+            "de compléter ou de corriger CE QUE CETTE FENÊTRE SERT À SAISIR (la fiche ou le document de la fenêtre, même sans dire "
+            "« cette fenêtre »), ou si elle pose une question sur ce que cette fenêtre saisit : son client, son objet, le travail "
+            "qu'elle prépare (ses tâches, sa durée, son matériel), ses champs ou ce qu'il y manque. Si elle te demande un AUTRE "
+            "travail de Neoffice (préparer ou envoyer un autre document, relancer, lire un chiffre de l'entreprise ou des heures), "
+            "réponds par le pôle qui le fait, comme sans fenêtre.]"
+        )
     return (
         f"[La personne écrit depuis le tiroir de Nora, ouvert à côté d'une fenêtre de saisie du bureau{named}. "
         "Pour ce message, un mot de plus est permis : « fenetre ». Réponds « fenetre » si elle te demande de créer, de remplir, "
@@ -4245,6 +4270,7 @@ def classify(
     exclude_direct: bool = False,  # //// Neoffice — asked again for a pole, see _WHERE_TO_FIND_RE
     exclude_reason: Optional[str] = None,  # //// Neoffice — why, when not a where-to-find (see _is_bare_name)
     window: Optional[str] = None,  # //// Neoffice — the cleaned title of the window the turn comes from, '' for none; see _window_choice_line
+    window_line: bool = False,  # //// Neoffice — nora's `line_key` on that turn (#3601): the choice line v2, see _window_line_of
 ) -> str:
     """Return a pole in :data:`POLES`, or ``"DIRECT"``.
 
@@ -4298,7 +4324,7 @@ def classify(
     # //// END Neoffice ////
     # //// Neoffice — a turn from a window of the desk: one choice more, see _window_choice_line (#3430, plan 154)
     if window is not None:
-        user_content = _window_choice_line(window) + "\n" + user_content
+        user_content = _window_choice_line(window, window_line) + "\n" + user_content  # //// Neoffice — #3601: window_line
     # //// END Neoffice ////
     messages = [
         {"role": "system", "content": _classifier_system()},  # //// Neoffice — see _classifier_system ////
@@ -5749,6 +5775,7 @@ def route_chat_message(
             prior=prior,
             timeout=classify_timeout,
             window=_window_title(page_context),
+            window_line=_window_line_of(page_context),  # //// Neoffice — #3601, see _window_line_of
         )
         if category in POLES or category == "recurrent":
             _window_turn = False
