@@ -3507,7 +3507,14 @@ def _window_choice_line(title: str, line: bool = False) -> str:
             "Pour ce message, un mot de plus est permis : « fenetre ». Réponds « fenetre » si elle te demande de créer, de remplir, "
             "de compléter ou de corriger CE QUE CETTE FENÊTRE SERT À SAISIR (la fiche ou le document de la fenêtre, même sans dire "
             "« cette fenêtre »), ou si elle pose une question sur ce que cette fenêtre saisit : son client, son objet, le travail "
-            "qu'elle prépare (ses tâches, sa durée, son matériel), ses champs ou ce qu'il y manque. Si elle te demande un AUTRE "
+            "qu'elle prépare (ses tâches, sa durée, son matériel), ses champs ou ce qu'il y manque. "
+            # //// Neoffice — #3697: « Quel prix pour ce travail ? » went to the window on every pass, because the line names
+            # //// « le travail qu'elle prépare » just above and the classifier read a price as part of it. A price, an amount owed
+            # //// or a stock level is a figure of the company: the pole that holds it reads it. Only this line v2 says so; the line
+            # //// of before (below) is unchanged, to the byte.
+            "Un prix, un montant dû ou un niveau de stock est un chiffre de l'entreprise : réponds par le pôle qui le lit, même si la "
+            "question parle du client ou du travail de la fenêtre. "
+            "Si elle te demande un AUTRE "
             "travail de Neoffice (préparer ou envoyer un autre document, relancer, lire un chiffre de l'entreprise ou des heures), "
             "réponds par le pôle qui le fait, comme sans fenêtre.]"
         )
