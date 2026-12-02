@@ -97,7 +97,10 @@ _TOPLEVEL_BRIDGE: tuple = (
     *_presence(
         "reset_triggers", "always_log_local", "write_sessions_json", "loop_watchdog",
         "loop_watchdog_probe_interval_s", "loop_watchdog_probe_timeout_s", "loop_watchdog_max_strikes",
-        "filter_silence_narration",
+        # //// Neoffice — backport of upstream 9b8f63fef3 (#156978, 01.12.2026), identical code: the routing index's retention is read from config.yaml, where the
+        # //// sync of a site whose key gives it writes it (neoffice-maintenance#3616). Upstream has it: drop this
+        # //// marker at the next merge of upstream.
+        "filter_silence_narration", "session_store_max_age_days",
     ),
     ("unauthorized_dm_behavior", "unauthorized_dm_behavior", "presence", None, _dm_behavior_choice),
     *_presence("unauthorized_dm_decline_message"),
