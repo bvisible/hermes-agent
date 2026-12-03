@@ -4255,11 +4255,130 @@ def _resto_holds_the_room_charge() -> bool:
         return False
 
 
+# //// Neoffice — the boundaries of the poles written by action and object, and a short thought before the word, each behind its
+# //// own key (neoffice-maintenance#3766, 03.12.2026). Asked by Jérémy: « corrige le pré-routeur et mesure-le, quitte à avoir un
+# //// call plus complet ». Inkling 2 Mini sent the requests that READ or COUNT invoices (a client's or a supplier's) to ventes,
+# //// a stock level or a share asked in text to analyse, and a question on a company's data to 'direct'. Measured on the 481 real
+# //// requests of the truth set (Olares tools/llm-quality/route_variants_replay.py, temperature 0, three passes each, a pole
+# //// that holds the tool): Qwen3.8-27B 478 -> 480, Inkling 445 -> 468-470, and 476 when it also thinks briefly first (62 tokens
+# //// a call on average). The rules are added to the prompt, never in place of a line of it; their examples are invented, none is
+# //// a request of the truth set. A pole map of the tools (the eager lists) was measured too and left out: it did not help once
+# //// the rules were there, and with the thought it cost 5 requests. Both read from the specialists' config.yaml, as the head
+# //// start does: `neoffice: {router_rules: true}` and `{router_think: true}`, written by the sync of hermes-poc
+# //// (configs/startup_keys.py) from the site keys hermes_router_rules and hermes_router_think. Keys off: the prompt and the
+# //// call of before, to the byte. The thought is for Inkling only: the 27B lost 7 requests with the two-line form of it.
+_ROUTER_RULES_FLAG = "router_rules"
+_ROUTER_THINK_FLAG = "router_think"
+_ROUTER_THINK_EFFORT = "low"
+_ROUTER_THINK_MAX_TOKENS = 600  # the thought and the word (measured: 62 tokens of thought a call on average)
+# (anchor, what is added, "after" or "before" the anchor). Each anchor is in _CLASSIFIER_SYSTEM once (a test holds it); an anchor a
+# later edit of the prompt removed leaves its rule out, never the others, and never an exception.
+_ROUTER_RULES = (
+    (
+        "factures fournisseurs, rapports financiers (un chiffre demandé en TEXTE).",
+        "\n  Toute question qui LIT, COMPTE, LISTE ou CLASSE des factures, des paiements, des abonnements ou des montants dus, "
+        "ceux des clients comme ceux des fournisseurs, va à compta (« combien d'avoirs avons-nous faits en mars ? », "
+        "« quels prestataires attendent encore leur paiement ? », « quel client nous a rapporté le plus l'an dernier ? », "
+        "« à qui n'avons-nous rien facturé cet automne ? »). Les parts et les classements de chiffre d'affaires ou d'achats "
+        "demandés en texte aussi. Facturé, payé, dû : compta ; commandé, livré, en stock : ventes.",
+        "after",
+    ),
+    (
+        "Pour un client : ses devis, commandes, livraisons et articles achetés sont à ventes ; ce qu'il doit et la lecture de "
+        "ses factures sont à compta.",
+        "\n  Les coordonnées et l'historique d'un client, d'un fournisseur ou d'un article sont à ventes (« le portable de "
+        "M. Rey ? », « ce qu'on a fait dernièrement avec ce client », « chez qui achète-t-on cette vis ? »). Le STOCK et les "
+        "ENTREPÔTS (niveau, répartition, classement), les articles les plus vendus et les numéros de série sont à ventes, "
+        "même demandés comme un classement ou une répartition (« quel dépôt est le plus vide ? »).",
+        "after",
+    ),
+    (
+        "Une demande de visualisation va TOUJOURS à analyse, jamais à compta/ventes.",
+        "\n  Mais SEULEMENT quand la personne demande une image des chiffres : un graphique, une courbe, un tableau, un "
+        "indicateur, un tableau de bord. Un chiffre, une liste, un classement, une part ou une répartition demandés en texte "
+        "(« combien pèse le canton de Vaud dans notre chiffre d'affaires ? », « montre-moi les créances de plus de 90 jours ») "
+        "vont au pôle de leur sujet, jamais à analyse.",
+        "after",
+    ),
+    (
+        "En cas de doute entre un pôle et 'direct' pour une vraie demande métier, choisis le pôle.",
+        " Une question sur une donnée de la société (un nom, un numéro, un chiffre, un document, un compte utilisateur) "
+        "n'est jamais 'direct'.",
+        "after",
+    ),
+    (
+        "PEU IMPORTE le sujet (même si ça parle d'emails, de factures ou de PDF).",
+        " Et les tâches programmées elles-mêmes (les lister, les changer, les arrêter : « qu'est-ce qui tourne "
+        "automatiquement chaque semaine ? ») sont à 'recurrent'.",
+        "after",
+    ),
+    (
+        "  Et le RECRUTEMENT :",
+        "  Et les COMPTES des utilisateurs de Neoffice et leurs droits (en créer un, lui donner un rôle ou un accès).\n",
+        "before",
+    ),
+)
+_router_flags_seen: dict = {}  # config.yaml path -> ((mtime_ns, size), {flag: on})
+
+
+def _router_flag(flag: str) -> bool:
+    """Whether a specialist's config.yaml says ``neoffice: {<flag>: true}`` (the boolean True only); read again on change. Never raises."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        profiles = get_hermes_home() / "profiles"
+    except Exception:  # no home: the router of before
+        return False
+    for pole in POLES:
+        path = profiles / pole / "config.yaml"
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        seen = _router_flags_seen.get(str(path))
+        if seen is None or seen[0] != stamp:
+            flags: dict = {}
+            try:
+                import yaml
+
+                config = yaml.safe_load(path.read_text(encoding="utf-8"))
+                section = config.get("neoffice") if isinstance(config, dict) else None
+                if isinstance(section, dict):
+                    flags = {name: section.get(name) is True for name in (_ROUTER_RULES_FLAG, _ROUTER_THINK_FLAG)}
+            except Exception:  # unreadable: off for this file
+                flags = {}
+            seen = (stamp, flags)
+            _router_flags_seen[str(path)] = seen
+        if seen[1].get(flag):
+            return True
+    return False
+
+
+def _with_router_rules(text: str) -> str:
+    """``text`` with the rules of _ROUTER_RULES added at their anchors; a rule whose anchor is not there once is left out."""
+    for anchor, added, where in _ROUTER_RULES:
+        if text.count(anchor) == 1:
+            text = text.replace(anchor, anchor + added if where == "after" else added + anchor, 1)
+    return text
+
+
+def _classifier_answer(raw: str, think: bool) -> str:
+    """The classifier's word: the reply as it came, or with the thought on, what follows a thought left in the text."""
+    if think and "</think>" in raw:
+        raw = raw.rsplit("</think>", 1)[1]
+    return raw.strip().lower()
+
+
 def _classifier_system() -> str:
-    """The classifier's prompt: `_CLASSIFIER_SYSTEM`, and the line of the room charge where the restaurant pole holds that tool."""
-    if _ROOM_CHARGE_ANCHOR in _CLASSIFIER_SYSTEM and _resto_holds_the_room_charge():
-        return _CLASSIFIER_SYSTEM.replace(_ROOM_CHARGE_ANCHOR, _ROOM_CHARGE_LINE + _ROOM_CHARGE_ANCHOR, 1)
-    return _CLASSIFIER_SYSTEM
+    """The classifier's prompt: `_CLASSIFIER_SYSTEM`, the line of the room charge where the restaurant pole holds that tool, and the
+    rules of _ROUTER_RULES where their key is on."""
+    text = _CLASSIFIER_SYSTEM
+    if _ROOM_CHARGE_ANCHOR in text and _resto_holds_the_room_charge():
+        text = text.replace(_ROOM_CHARGE_ANCHOR, _ROOM_CHARGE_LINE + _ROOM_CHARGE_ANCHOR, 1)
+    if _router_flag(_ROUTER_RULES_FLAG):  # //// Neoffice — #3766, see _ROUTER_RULES
+        text = _with_router_rules(text)
+    return text
 
 
 # //// END Neoffice ////
@@ -4337,16 +4456,21 @@ def classify(
         {"role": "system", "content": _classifier_system()},  # //// Neoffice — see _classifier_system ////
         {"role": "user", "content": user_content},
     ]
+    # //// Neoffice — a short thought before the word where its key is on (#3766, see _ROUTER_THINK_FLAG)
+    think = _router_flag(_ROUTER_THINK_FLAG)
+    call_extra = {"reasoning_config": {"enabled": True, "effort": _ROUTER_THINK_EFFORT}} if think else {}
+    # //// END Neoffice ////
     try:
         resp = call_llm_fn(
             task="nora_chat_routing",
             messages=messages,
-            max_tokens=8,
+            max_tokens=_ROUTER_THINK_MAX_TOKENS if think else 8,  # //// Neoffice — #3766
             temperature=0.0,
             timeout=timeout,
             main_runtime=main_runtime,
+            **call_extra,  # //// Neoffice — #3766
         )
-        raw = (resp.choices[0].message.content or "").strip().lower()
+        raw = _classifier_answer(resp.choices[0].message.content or "", think)  # //// Neoffice — #3766
         # //// Neoffice — an EMPTY verdict is a failure, not « direct »: asked once more,
         # //// then the same fallback as an exception. On 24.09 at 21:17 raw='' sent a request
         # //// made on a quotation page to the orchestrator, which ran its own card and
@@ -4362,12 +4486,13 @@ def classify(
             resp = call_llm_fn(
                 task="nora_chat_routing",
                 messages=retry,
-                max_tokens=8,
+                max_tokens=_ROUTER_THINK_MAX_TOKENS if think else 8,  # //// Neoffice — #3766
                 temperature=0.0,
                 timeout=timeout,
                 main_runtime=main_runtime,
+                **call_extra,  # //// Neoffice — #3766
             )
-            raw = (resp.choices[0].message.content or "").strip().lower()
+            raw = _classifier_answer(resp.choices[0].message.content or "", think)  # //// Neoffice — #3766
             if not raw:
                 raise RuntimeError("the classifier answered nothing, twice")
         # //// END Neoffice ////
