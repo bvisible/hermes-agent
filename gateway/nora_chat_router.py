@@ -4262,10 +4262,27 @@ def _resto_holds_the_room_charge() -> bool:
 # //// start does: `neoffice: {router_rules: true}` and `{router_think: true}`, written by the sync of hermes-poc
 # //// (configs/startup_keys.py) from the site keys hermes_router_rules and hermes_router_think. Keys off: the prompt and the
 # //// call of before, to the byte. The thought is for Inkling only: the 27B lost 7 requests with the two-line form of it.
+# //// 04.12.2026: router_think is now a written lead, not the model's thought. The fleet's proxy (olares1, llm-fast-proxy) forces
+# //// enable_thinking=false on every call, so the thought asked by reasoning_config never ran through it. Qwen4-35B-A3B decides
+# //// its word on its first token, by the words of the request (« vide la liste » is an example of resto in this prompt, and it
+# //// answered recurrent); thinking first, it reads the prompt and routes right: what it lacks is a decision, not knowledge. The
+# //// lead gives it that in the answer itself: a few words on what the request wants to do and on what, then « => » and the word,
+# //// read after the last « => ». On the 481 requests, a pole that holds the tool, Qwen4 MLX 4-bit with the rules: 464-467
+# //// without, 476 with the lead (0.62 s a call against 0.32), the same as with its thought (476, 1.23 s); Qwen3.8-27B 480 -> 478,
+# //// so the key stays off where the 27B serves. Not for a turn from a window, like the rules (#3783).
 _ROUTER_RULES_FLAG = "router_rules"
 _ROUTER_THINK_FLAG = "router_think"
-_ROUTER_THINK_EFFORT = "low"
-_ROUTER_THINK_MAX_TOKENS = 600  # the thought and the word (measured: 62 tokens of thought a call on average)
+_ROUTER_LEAD_MAX_TOKENS = 48  # the lead (6 to 15 tokens measured) and the word
+_ROUTER_LEAD = (
+    (
+        "Tu réponds par UN SEUL mot parmi : recurrent, compta, projet, ventes, resto, support, rh, analyse, direct. "
+        "Aucune ponctuation, aucune explication, juste le mot.",
+        "Tu réponds sur UNE ligne : d'abord, en 4 à 10 mots, ce que la demande veut FAIRE et sur QUOI (« créer un devis pour "
+        "un client », « lire le solde d'un compte », « saluer »), puis « => » et UN mot parmi : recurrent, compta, projet, "
+        "ventes, resto, support, rh, analyse, direct. Rien d'autre.",
+    ),
+)
+_ROUTER_LEAD_END = "\n\nFORMAT : une seule ligne « <ce que la demande veut faire, sur quoi> => <mot> »."
 # (anchor, what is added, "after" or "before" the anchor). Each anchor is in _CLASSIFIER_SYSTEM once (a test holds it); an anchor a
 # later edit of the prompt removed leaves its rule out, never the others, and never an exception.
 _ROUTER_RULES = (
@@ -4275,7 +4292,8 @@ _ROUTER_RULES = (
         "ceux des clients comme ceux des fournisseurs, va à compta (« combien d'avoirs avons-nous faits en mars ? », "
         "« quels prestataires attendent encore leur paiement ? », « quel client nous a rapporté le plus l'an dernier ? », "
         "« à qui n'avons-nous rien facturé cet automne ? »). Les parts et les classements de chiffre d'affaires ou d'achats "
-        "demandés en texte aussi. Facturé, payé, dû : compta ; commandé, livré, en stock : ventes.",
+        "demandés en texte aussi. Facturé, payé, dû : compta ; commandé, livré, en stock : ventes. Le résultat, le bénéfice "
+        "ou la perte d'une période, demandés en texte, aussi (« quelle perte avons-nous faite au premier semestre ? »).",  # //// Neoffice — 04.12.2026, Qwen4-35B-A3B (see below) ////
         "after",
     ),
     (
@@ -4309,8 +4327,28 @@ _ROUTER_RULES = (
     ),
     (
         "  Et le RECRUTEMENT :",
-        "  Et les COMPTES des utilisateurs de Neoffice et leurs droits (en créer un, lui donner un rôle ou un accès).\n",
+        "  Et les COMPTES des utilisateurs de Neoffice et leurs droits (en créer un, lui donner un rôle ou un accès).\n"
+        "  Les EMPLOYÉS de la société eux-mêmes (combien elle en compte, qui ils sont) sont à rh, même quand la question "
+        "nomme la société.\n",  # //// Neoffice — 04.12.2026, Qwen4-35B-A3B (see below) ////
         "before",
+    ),
+    # //// Neoffice — 04.12.2026: Qwen4-35B-A3B, the model production moves to, still sent to the wrong pole, with the rules above,
+    # //// a period's result asked in text, a client's dated intervention, the employees of a named company and short follow-ups.
+    # //// The examples are invented, never sentences of the truth set. On the 481 requests, a pole that holds the tool:
+    # //// Qwen3.8-27B (OpenRouter) 480 with and without these lines; Qwen4 (MLX 4-bit, Mac mini) about 465 with or without them,
+    # //// 476 with them and the written lead of router_think (_ROUTER_LEAD). Two more lines (an e-mail to prepare is support, « un
+    # //// tableau de … » is analyse) were measured and left out: without the lead they sent a period's result to analyse.
+    (
+        "et les tâches (« quelles tâches sont en retard ? »).",
+        " Et une intervention qu'un client demande pour une date (passer, réparer, poser, nettoyer : « il veut qu'on passe "
+        "réparer sa chaudière lundi »).",
+        "after",
+    ),
+    (
+        "garde le MÊME pôle X.",
+        " Une réponse brève qui complète la demande d'avant (« C'est Martin. », « seulement celles de mars », « sauf celles "
+        "déjà payées ») est une suite, même quand elle ne nomme aucun sujet.",
+        "after",
     ),
 )
 _router_flags_seen: dict = {}  # config.yaml path -> ((mtime_ns, size), {flag: on})
@@ -4359,15 +4397,29 @@ def _with_router_rules(text: str) -> str:
 
 
 def _classifier_answer(raw: str, think: bool) -> str:
-    """The classifier's word: the reply as it came, or with the thought on, what follows a thought left in the text."""
+    """The classifier's word: the reply as it came, or with router_think on, what follows a thought left in the text and then the
+    last « => » of the written lead (a reply without one is read whole, as before)."""
     if think and "</think>" in raw:
         raw = raw.rsplit("</think>", 1)[1]
+    # //// Neoffice — 04.12.2026: the written lead of router_think, the word after its last « => » (see _ROUTER_LEAD)
+    if think and "=>" in raw:
+        raw = raw.rsplit("=>", 1)[1]
     return raw.strip().lower()
 
 
-def _classifier_system(window: bool = False) -> str:  # //// Neoffice — #3783: `window`, see the rules below
-    """The classifier's prompt: `_CLASSIFIER_SYSTEM`, the line of the room charge where the restaurant pole holds that tool, and the
-    rules of _ROUTER_RULES where their key is on, for a turn that does not come from a window (`window` False)."""
+def _with_router_lead(text: str) -> str:
+    """``text`` asking for the written lead before the word (_ROUTER_LEAD); unchanged when its sentence is not there once."""
+    for one_word, lead in _ROUTER_LEAD:
+        if text.count(one_word) != 1:
+            return text
+        text = text.replace(one_word, lead, 1)
+    return text + _ROUTER_LEAD_END
+
+
+def _classifier_system(window: bool = False, lead: bool = False) -> str:  # //// Neoffice — #3783: `window`; `lead`: router_think
+    """The classifier's prompt: `_CLASSIFIER_SYSTEM`, the line of the room charge where the restaurant pole holds that tool, the
+    rules of _ROUTER_RULES where their key is on, for a turn that does not come from a window (`window` False), and the written lead
+    when `lead` (router_think on, never for a turn from a window)."""
     text = _CLASSIFIER_SYSTEM
     if _ROOM_CHARGE_ANCHOR in text and _resto_holds_the_room_charge():
         text = text.replace(_ROOM_CHARGE_ANCHOR, _ROOM_CHARGE_LINE + _ROOM_CHARGE_ANCHOR, 1)
@@ -4377,6 +4429,8 @@ def _classifier_system(window: bool = False) -> str:  # //// Neoffice — #3783:
     # //// from a window gets the prompt of before the rules, byte for byte; the 481 requests of the routing bench carry no window.
     if _router_flag(_ROUTER_RULES_FLAG) and not window:
         text = _with_router_rules(text)
+    if lead and not window:  # //// Neoffice — 04.12.2026, see _ROUTER_LEAD
+        text = _with_router_lead(text)
     return text
 
 
@@ -4451,23 +4505,21 @@ def classify(
     if window is not None:
         user_content = _window_choice_line(window, window_line) + "\n" + user_content  # //// Neoffice — #3601: window_line
     # //// END Neoffice ////
+    # //// Neoffice — a written lead before the word where its key is on, not for a turn from a window (#3766, see _ROUTER_LEAD)
+    think = _router_flag(_ROUTER_THINK_FLAG) and window is None
     messages = [
-        {"role": "system", "content": _classifier_system(window is not None)},  # //// Neoffice — see _classifier_system (#3783) ////
+        {"role": "system", "content": _classifier_system(window is not None, think)},  # //// Neoffice — see _classifier_system (#3783) ////
         {"role": "user", "content": user_content},
     ]
-    # //// Neoffice — a short thought before the word where its key is on (#3766, see _ROUTER_THINK_FLAG)
-    think = _router_flag(_ROUTER_THINK_FLAG)
-    call_extra = {"reasoning_config": {"enabled": True, "effort": _ROUTER_THINK_EFFORT}} if think else {}
     # //// END Neoffice ////
     try:
         resp = call_llm_fn(
             task="nora_chat_routing",
             messages=messages,
-            max_tokens=_ROUTER_THINK_MAX_TOKENS if think else 8,  # //// Neoffice — #3766
+            max_tokens=_ROUTER_LEAD_MAX_TOKENS if think else 8,  # //// Neoffice — #3766, see _ROUTER_LEAD
             temperature=0.0,
             timeout=timeout,
             main_runtime=main_runtime,
-            **call_extra,  # //// Neoffice — #3766
         )
         raw = _classifier_answer(resp.choices[0].message.content or "", think)  # //// Neoffice — #3766
         # //// Neoffice — an EMPTY verdict is a failure, not « direct »: asked once more,
@@ -4485,11 +4537,10 @@ def classify(
             resp = call_llm_fn(
                 task="nora_chat_routing",
                 messages=retry,
-                max_tokens=_ROUTER_THINK_MAX_TOKENS if think else 8,  # //// Neoffice — #3766
+                max_tokens=_ROUTER_LEAD_MAX_TOKENS if think else 8,  # //// Neoffice — #3766, see _ROUTER_LEAD
                 temperature=0.0,
                 timeout=timeout,
                 main_runtime=main_runtime,
-                **call_extra,  # //// Neoffice — #3766
             )
             raw = _classifier_answer(resp.choices[0].message.content or "", think)  # //// Neoffice — #3766
             if not raw:
