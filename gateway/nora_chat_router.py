@@ -4365,13 +4365,17 @@ def _classifier_answer(raw: str, think: bool) -> str:
     return raw.strip().lower()
 
 
-def _classifier_system() -> str:
+def _classifier_system(window: bool = False) -> str:  # //// Neoffice — #3783: `window`, see the rules below
     """The classifier's prompt: `_CLASSIFIER_SYSTEM`, the line of the room charge where the restaurant pole holds that tool, and the
-    rules of _ROUTER_RULES where their key is on."""
+    rules of _ROUTER_RULES where their key is on, for a turn that does not come from a window (`window` False)."""
     text = _CLASSIFIER_SYSTEM
     if _ROOM_CHARGE_ANCHOR in text and _resto_holds_the_room_charge():
         text = text.replace(_ROOM_CHARGE_ANCHOR, _ROOM_CHARGE_LINE + _ROOM_CHARGE_ANCHOR, 1)
-    if _router_flag(_ROUTER_RULES_FLAG):  # //// Neoffice — #3766, see _ROUTER_RULES
+    # //// Neoffice — #3766, see _ROUTER_RULES. Not for a turn from a window (neoffice-maintenance#3783, 04.12.2026): the rules sent
+    # //// to the projet pole the questions about the window's own work (« Quelles tâches ajouter pour ce service annuel ? »,
+    # //// « Combien de temps prévoir ? ») that the window's choice line of #3601 keeps at the window, 5 cases on osiris. A turn
+    # //// from a window gets the prompt of before the rules, byte for byte; the 481 requests of the routing bench carry no window.
+    if _router_flag(_ROUTER_RULES_FLAG) and not window:
         text = _with_router_rules(text)
     return text
 
@@ -4448,7 +4452,7 @@ def classify(
         user_content = _window_choice_line(window, window_line) + "\n" + user_content  # //// Neoffice — #3601: window_line
     # //// END Neoffice ////
     messages = [
-        {"role": "system", "content": _classifier_system()},  # //// Neoffice — see _classifier_system ////
+        {"role": "system", "content": _classifier_system(window is not None)},  # //// Neoffice — see _classifier_system (#3783) ////
         {"role": "user", "content": user_content},
     ]
     # //// Neoffice — a short thought before the word where its key is on (#3766, see _ROUTER_THINK_FLAG)

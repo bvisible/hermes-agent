@@ -156,6 +156,30 @@ def test_classify_sends_the_rules_to_the_model(home):
     assert calls[0]["max_tokens"] == 8 and "reasoning_config" not in calls[0]
 
 
+def test_a_turn_from_a_window_gets_the_prompt_of_before_the_rules(home):
+    """neoffice-maintenance#3783: with the rules on, the questions about a window's own work (its tasks, its duration) went to the
+    projet pole, which cannot see the window, where the window's choice line of #3601 kept them. A turn from a window gets the
+    classifier's prompt of before the rules, to the byte; a turn without a window keeps the rules."""
+    profile(home, "projet", "neoffice:\n  router_rules: true\n")
+    model, calls = model_that_says("fenetre", "compta")
+    question = "Quelles tâches ajouter pour ce service annuel ?"  # invented, the shape of the 5 cases of #3783
+    assert (
+        router.classify(
+            question,
+            call_llm_fn=model,
+            main_runtime=None,
+            window="Nouvelle intervention",
+            window_line=True,
+        )
+        == "DIRECT"
+    )
+    assert calls[0]["messages"][0]["content"] == router._CLASSIFIER_SYSTEM
+    assert router.classify(SENTENCE, call_llm_fn=model, main_runtime=None) == "compta"
+    assert calls[1]["messages"][0]["content"] == router._with_router_rules(
+        router._CLASSIFIER_SYSTEM
+    )
+
+
 def test_think_on_asks_a_short_thought_and_room_for_it(home):
     profile(home, "analyse", "neoffice:\n  router_think: true\n")
     model, calls = model_that_says("compta")
