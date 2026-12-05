@@ -4272,6 +4272,26 @@ def _resto_holds_the_room_charge() -> bool:
 # //// so the key stays off where the 27B serves. Not for a turn from a window, like the rules (#3783).
 _ROUTER_RULES_FLAG = "router_rules"
 _ROUTER_THINK_FLAG = "router_think"
+# //// Neoffice — neoffice-maintenance#3783, 05.12.2026: a turn from a window is decided by a closed question, asked beside the classifier
+# //// of a turn without a window. With the window line in the classifier (« un mot de plus est permis : fenetre »), Qwen4-35B-A3B
+# //// chose by the words of the request: the window's tasks and durations went to projet (2 of 10, builds b5 and b7, with and
+# //// without router_rules and router_think; the 27B: 10 of 10). « fenetre » in the system list (4 of 10) and the written lead (6 of
+# //// 10, and the stock and price controls sent to the window) were measured and left out. The frontier is Jérémy's (05.12): the window
+# //// keeps what is answered with it and the knowledge of the trade; what must read other data of the company goes to its pole. Read
+# //// like router_rules, from `neoffice: {router_window_question: true}`, written by the sync from the site key
+# //// hermes_router_window_question. Off, or a turn without a window: the prompt and the call of before, to the byte.
+# //// The previous turn's context line goes to both calls, as to the classifier (follow-ups f1 and f2 measured, 2 of 2).
+# //// Reviewed 05.12 (independent reader): « oui » no longer waits for the classifier, a failed classifier after « non » falls to
+# //// DIRECT (never the pole of the turn before), and nothing raises out of the pool.
+_ROUTER_WINDOW_QUESTION_FLAG = "router_window_question"
+_WINDOW_QUESTION_SYSTEM = (
+    "Tu aides le routeur de Neoffice. La personne écrit depuis le tiroir de Nora, ouvert à côté d'une fenêtre de saisie du bureau. "
+    "Réponds « oui » si l'on peut répondre ou agir avec cette seule fenêtre et le savoir du métier : la remplir, la compléter, la "
+    "corriger, ou répondre sur le travail qu'elle prépare (ses tâches, sa durée, son matériel à prévoir). Réponds « non » s'il faut "
+    "lire ou écrire d'autres données de l'entreprise, ou faire un autre travail de Neoffice. "
+    "Tu réponds par UN SEUL mot : oui ou non. Aucune ponctuation, aucune explication."
+)
+_WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
 _ROUTER_LEAD_MAX_TOKENS = 48  # the lead (6 to 15 tokens measured) and the word
 _ROUTER_LEAD = (
     (
@@ -4378,7 +4398,7 @@ def _router_flag(flag: str) -> bool:
                 config = yaml.safe_load(path.read_text(encoding="utf-8"))
                 section = config.get("neoffice") if isinstance(config, dict) else None
                 if isinstance(section, dict):
-                    flags = {name: section.get(name) is True for name in (_ROUTER_RULES_FLAG, _ROUTER_THINK_FLAG)}
+                    flags = {name: section.get(name) is True for name in (_ROUTER_RULES_FLAG, _ROUTER_THINK_FLAG, _ROUTER_WINDOW_QUESTION_FLAG)}  # //// Neoffice — #3783
             except Exception:  # unreadable: off for this file
                 flags = {}
             seen = (stamp, flags)
@@ -4437,6 +4457,70 @@ def _classifier_system(window: bool = False, lead: bool = False) -> str:  # ////
 # //// END Neoffice ////
 
 
+def _window_question_verdict(raw: str) -> Optional[bool]:  # //// Neoffice — #3783, see _ROUTER_WINDOW_QUESTION_FLAG
+    """True for « oui », False for « non », None for anything else: the first word only, read strictly."""
+    match = _WINDOW_QUESTION_WORD_RE.match((raw or "").strip().lower())
+    word = match.group(1) if match else ""
+    return True if word == "oui" else False if word == "non" else None
+
+
+def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[..., Any], main_runtime: Optional[dict],
+                              prior: Optional[dict], timeout: float, ordinary: Callable[[], str]) -> str:
+    """A turn from a window, router_window_question on (#3783): the closed question and the classifier of a turn without a window
+    (``ordinary``, its keyword fast path included) at the same time. « oui »: the window's own path, at once, without waiting for
+    the classifier; « non »: the classifier's word; any failure of the question, a timeout, an answer that is neither, or a failure
+    of the pool or of the classifier: the fallback of a window turn (DIRECT), logged, never an exception. The pool is not joined on
+    the way out: a call still running ends on its own timeout. Each call runs in a copy of the caller's context (contextvars)."""
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+
+    user_content = f"[Fenêtre « {title} ».]\n{msg[:2000]}" if title else msg[:2000]
+    if prior and prior.get("pole"):  # the same context line as the classifier's
+        user_content = (
+            f"[Contexte conversation — message précédent : « {(prior.get('msg') or '')[:200]} » "
+            f"→ pôle « {prior['pole']} ». Si ce nouveau message est une suite/précision de ce "
+            f"qui précède, garde le pôle « {prior['pole']} ».]\n{user_content}"
+        )
+
+    def ask() -> Optional[bool]:
+        resp = call_llm_fn(
+            task="nora_chat_routing",
+            messages=[{"role": "system", "content": _WINDOW_QUESTION_SYSTEM}, {"role": "user", "content": user_content}],
+            max_tokens=8,
+            temperature=0.0,
+            timeout=timeout,
+            main_runtime=main_runtime,
+        )
+        return _window_question_verdict(resp.choices[0].message.content or "")
+
+    pool = None
+    try:
+        pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nora-window-question")
+        asked = pool.submit(contextvars.copy_context().run, ask)
+        routed = pool.submit(contextvars.copy_context().run, ordinary)
+        try:
+            verdict = asked.result(timeout=timeout + 2)
+        except Exception as exc:  # noqa: BLE001 — degrade, never raise
+            logger.warning("nora_chat_router: window question failed, DIRECT: %s", exc)
+            return "DIRECT"
+        if verdict is None:
+            logger.warning("nora_chat_router: window question unreadable, DIRECT")
+            return "DIRECT"
+        logger.info("nora_chat_router: window question → %s", "oui" if verdict else "non")
+        if verdict:
+            return _WindowChoice("DIRECT")
+        return routed.result(timeout=2 * timeout + 2)  # the classifier may ask twice (an empty verdict), each call bounded
+    except Exception as exc:  # noqa: BLE001 — the pool or the classifier: degrade, never raise
+        logger.warning("nora_chat_router: window turn not routed, DIRECT: %s", exc)
+        return "DIRECT"
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+# //// END Neoffice ////
+
+
 def classify(
     message: str,
     *,
@@ -4450,6 +4534,7 @@ def classify(
     exclude_reason: Optional[str] = None,  # //// Neoffice — why, when not a where-to-find (see _is_bare_name)
     window: Optional[str] = None,  # //// Neoffice — the cleaned title of the window the turn comes from, '' for none; see _window_choice_line
     window_line: bool = False,  # //// Neoffice — nora's `line_key` on that turn (#3601): the choice line v2, see _window_line_of
+    window_fallback: bool = False,  # //// Neoffice — #3783: a window turn the question sent here; a failure falls to DIRECT
 ) -> str:
     """Return a pole in :data:`POLES`, or ``"DIRECT"``.
 
@@ -4502,6 +4587,13 @@ def classify(
             "réponds par le pôle de son sujet.]")) + "\n" + user_content
     # //// END Neoffice ////
     # //// Neoffice — a turn from a window of the desk: one choice more, see _window_choice_line (#3430, plan 154)
+    if window is not None and _router_flag(_ROUTER_WINDOW_QUESTION_FLAG):  # //// Neoffice — #3783, see _ROUTER_WINDOW_QUESTION_FLAG
+        return _route_window_by_question(
+            msg, window, call_llm_fn=call_llm_fn, main_runtime=main_runtime, prior=prior, timeout=timeout,
+            ordinary=lambda: classify(message, call_llm_fn=call_llm_fn, main_runtime=main_runtime, prior=prior, timeout=timeout,
+                                      page_doctype=page_doctype, exclude_direct=exclude_direct, exclude_reason=exclude_reason,
+                                      window_fallback=True),
+        )
     if window is not None:
         user_content = _window_choice_line(window, window_line) + "\n" + user_content  # //// Neoffice — #3601: window_line
     # //// END Neoffice ////
@@ -4555,7 +4647,7 @@ def classify(
         # //// the prior pole was chosen by a classification that DID succeed. With no
         # //// prior, DIRECT remains the safe default (never drop a message).
         # //// Neoffice — a turn from a window falls to its own path, not to the pole of the turn before (#3430, plan 154)
-        if window is not None:
+        if window is not None or window_fallback:  # //// Neoffice — #3783: window_fallback, see _route_window_by_question
             logger.warning("nora_chat_router: classifier failed for a turn from a window, DIRECT: %s", exc)
             return "DIRECT"
         # //// END Neoffice ////
