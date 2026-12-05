@@ -5395,6 +5395,24 @@ def _ask_the_shape_later(pole, message, chat_user, deliver_extra, context, task_
 # //// END Neoffice ////
 
 
+# //// Neoffice — #3845, 05.12: a fast answer as the conversation's film keeps it. On a site that keeps several companies, nora ends
+# //// a direct answer with « Société : <the site's company>. » (#841), and the film carried that line to the poles, which read every
+# //// NORA line as a fact of the conversation: « Commande-en 10 chez le fournisseur » after it took the site's own company for the
+# //// supplier (7 replays out of 10 on osiris). With nora_film_company_apart on, nora returns `film_text` beside `text`: the text
+# //// without that line, and a note on what the company is. The person reads `text`; the film keeps `film_text`. A nora that
+# //// returns no film_text (the key off, or a nora of before): the film keeps the text, byte for byte as before.
+class _FastHit(str):
+    """A fast answer's text, a str wherever it went before, with `film`: what the conversation's film keeps of it."""
+
+    film: Optional[str] = None
+
+
+def _for_the_film(hit) -> str:
+    """What note_nora_reply records of a fast answer: its film_text when nora gave one, else the text."""
+    return getattr(hit, "film", None) or hit
+# //// END Neoffice ////
+
+
 def _fast_answer(
     message: str,
     chat_user: Optional[str],
@@ -5442,7 +5460,10 @@ def _fast_answer(
         data = data["message"]
     if isinstance(data, dict) and data.get("answered") and (data.get("text") or "").strip():
         logger.info("nora_chat_router: FAST-ANSWER hit (%d chars)", len(data["text"]))
-        return data["text"].strip()
+        hit = _FastHit(data["text"].strip())  # //// Neoffice — #3845: the text, and what the film keeps of it ////
+        film = data.get("film_text")
+        hit.film = film.strip() if isinstance(film, str) and film.strip() else None
+        return hit
     return None
 # //// END Neoffice ////
 
@@ -6160,7 +6181,7 @@ def route_chat_message(
             if _fa_hit:
                 _fa_cid = ((deliver_extra or {}).get("conversation_id") or conversation_id or "")
                 _fa_done = _post_ack_to_callback(_fa_hit, {**(deliver_extra or {}), "conversation_id": _fa_cid})
-                note_nora_reply(conversation_id, _fa_hit)
+                note_nora_reply(conversation_id, _for_the_film(_fa_hit))  # //// Neoffice — #3845 ////
                 logger.info("nora_chat_router: FAST-ANSWER chat=%s → DIRECT delivered=%s", session_chat_id, _fa_done)
                 return {
                     "routed": True, "category": "DIRECT", "ack": _fa_hit,
@@ -6352,7 +6373,7 @@ def route_chat_message(
             )
             # //// Neoffice — record the answer in the film: the next turn ("ok crée un
             # rappel") must know WHAT NORA just listed. grep "//// Neoffice".
-            note_nora_reply(conversation_id, _fa_text)
+            note_nora_reply(conversation_id, _for_the_film(_fa_text))  # //// Neoffice — #3845 ////
             # //// END Neoffice ////
             logger.info(
                 "nora_chat_router: FAST-ANSWER chat=%s → %s delivered=%s",
