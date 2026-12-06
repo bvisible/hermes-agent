@@ -4322,6 +4322,9 @@ _WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
 # //// added to the part between brackets when the message holds it word for word.
 # //// Version 9 (the 8b turn and measure): 6 mixed sentences of 33 did not reach « deux », the window's work said last or asked of
 # //// the pole, and those going to a pole alone gave it the whole message again; the « deux » rule now says so, the rest is unchanged.
+# //// Version 10 (the v9 turn): asked to add tasks to a window without a task list, Nora said so, then « le pôle Projets s'en
+# //// chargera », when the pole had the stock question alone; her line now says the pole does nothing else, and what the window cannot
+# //// hold is said undone, never handed to anyone. Only that line changes.
 _ROUTER_WINDOW_BOTH_FLAG = "router_window_both"
 _WINDOW_BOTH_SYSTEM = _WINDOW_QUESTION_SYSTEM[: _WINDOW_QUESTION_SYSTEM.index("Tu réponds par UN SEUL mot")] + (
     # //// Neoffice — #3896 version 9: « deux » wherever each work stands; window work asked of a pole stays the window's
@@ -4369,7 +4372,11 @@ def _window_both_hint(pole: str, part: str = "") -> str:
             f"about it). Do NOT call kanban_create; do not do, answer, promise or repeat that part; and never say that anything "
             # //// Neoffice — #3896 version 8: the window's work is Nora's, whoever the message asks for it
             f"else of the message is handed to the {pole} pole. If the message asks the {pole} pole, or anyone else, to do something "
-            f"for the window, do not promise it: the window's work is yours, to do or to ask about.]"
+            f"for the window, do not promise it: the window's work is yours, to do or to ask about. "
+            # //// Neoffice — #3896 version 10: a window without the place asked for (no task list) is said, never handed to the pole
+            f"The {pole} pole was given that part and nothing else, and will do nothing else: if the window has no place for "
+            f"something the message asks, say that you cannot do it in this window, and never that the {pole} pole, or anyone, "
+            f"will do or take care of it.]"
         )
     return (
         f"[Route: this message also asks for work of the {pole} pole. That part is ALREADY handed to the {pole} pole, which answers "

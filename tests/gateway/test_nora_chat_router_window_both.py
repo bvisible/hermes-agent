@@ -331,6 +331,19 @@ def test_the_hint_says_the_windows_work_is_noras_whoever_the_message_names():
     assert "the window's work is yours" not in R._window_both_hint("projet")
 
 
+def test_the_hint_says_the_pole_does_nothing_beyond_its_part_and_what_the_window_cannot_hold_stays_undone():
+    """Version 10: « Vérifie si on a des joints en stock, et ajoute leur remplacement dans les tâches de la fenêtre », in a window
+    without a task list: Nora said so, then « pour les tâches du chantier, le pôle Projets s'en chargera » (osiris, 06.12), when the
+    pole had the stock question alone. Her line says the pole does nothing else, and that what the window cannot hold is said
+    undone, never handed to anyone; without a part, the line of before."""
+    hint = R._window_both_hint("projet", "Vérifie si on a des joints en stock")
+    assert "The projet pole was given that part and nothing else, and will do nothing else" in hint
+    assert "if the window has no place for something the message asks, say that you cannot do it in this window" in hint
+    assert "never that the projet pole, or anyone, will do or take care of it" in hint
+    assert hint.endswith("]") and hint.count("[") == 1 and hint.count("]") == 1
+    assert "will do nothing else" not in R._window_both_hint("projet")
+
+
 def test_the_split_asks_a_third_line_for_the_name_a_pronoun_stands_for():
     """Version 8b: « Remplis la fenêtre pour un dépannage chez X et envoie-leur le devis » gave the pole « Envoie-leur le devis »,
     without X; asked to write the name in the other line, the model kept « envoie-leur ». A third line names it."""
