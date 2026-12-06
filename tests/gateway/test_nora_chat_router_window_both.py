@@ -10,7 +10,8 @@ code (rule N1). « deux » and a pole from the classifier: the pole gets its tas
 window's instruction, told that the pole's part is handed. The pole gets its part alone, never the whole message (version 5:
 handed the whole message, a pole did the window's work on osiris): the model splits the message in two lines, « FENÊTRE: … » and
 « AUTRE: … », and the pole's task is made of the second (version 6: asked to rewrite the other work alone, the model kept the
-window's work in it). The window question itself is never changed. Rule N4: with the
+window's work in it). Nora's line quotes the part handed (version 7: told only that « the pole's part » was handed, she said a
+window's work was the pole's). The window question itself is never changed. Rule N4: with the
 key off the question, its prompt and every route are those of before, to the byte. All names are invented.
 """
 
@@ -291,7 +292,7 @@ def test_a_turn_for_both_gives_the_pole_its_task_and_the_window_to_nora(turn):
     assert PART in task["body"] and "Remplis la fenêtre" not in task["body"], "its part alone, never the window's"
     assert "Remplis" not in task["title"]
     assert decision["routed"] is False and decision["category"] == "DIRECT", "the webhook runs Nora after the pole's task"
-    assert decision["agent_hint"] == R._WINDOW_HINT + "\n" + R._window_both_hint("ventes")
+    assert decision["agent_hint"] == R._WINDOW_HINT + "\n" + R._window_both_hint("ventes", PART), "Nora is told which part"
     assert decision["task_id"] == "t_new" and decision["ack"], "the pole's acknowledgement went out"
     assert R._LAST_ROUTE["conv-both"]["pole"] == "ventes", "a question of the pole is answered to the pole"
 
@@ -299,6 +300,15 @@ def test_a_turn_for_both_gives_the_pole_its_task_and_the_window_to_nora(turn):
 def test_the_hint_names_the_pole_and_forbids_handing_its_part_again():
     hint = R._window_both_hint("compta")
     assert "compta" in hint and "kanban_create" in hint
+
+
+def test_the_hint_quotes_the_part_handed_and_nothing_else_is_said_handed():
+    """Version 7: told only that « the pole's part » was handed, Nora said a window's work nobody had was « déjà pris en charge
+    par le pôle Projets » (osiris, 06.12). Her line quotes the part the pole was given."""
+    hint = R._window_both_hint("projet", "Vérifie le stock de filtres à huile")
+    assert "« Vérifie le stock de filtres à huile »" in hint and "ONLY this part" in hint and "kanban_create" in hint
+    assert "never say that anything else" in hint
+    assert R._window_both_hint("projet", "") == R._window_both_hint("projet"), "no part, the line of before"
 
 
 def test_a_task_that_cannot_be_made_still_gives_the_window_to_nora(turn):
@@ -311,7 +321,8 @@ def test_a_fast_answer_for_both_answers_the_poles_part_and_gives_the_window_to_n
     decision = turn(both("compta", "Combien ce client nous doit-il ?"), message="Remplis la fenêtre et dis-moi combien ce client nous doit",
                     fast="Il doit 120 CHF.")
     assert turn.made["created"] == [], "the fast answer is the pole's part"
-    assert decision["routed"] is False and decision["agent_hint"] == R._WINDOW_HINT + "\n" + R._window_both_hint("compta")
+    assert decision["routed"] is False and decision["agent_hint"] == R._WINDOW_HINT + "\n" + R._window_both_hint(
+        "compta", "Combien ce client nous doit-il ?")
 
 
 def test_without_both_a_pole_turn_from_a_window_is_the_poles_alone(turn):

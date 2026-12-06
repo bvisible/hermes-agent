@@ -4313,6 +4313,9 @@ _WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
 # //// part (6 of 24, osiris, 06.12): asked to place each piece on one side, the model placed them all (10 of 10). The code checks
 # //// facts only (_window_part_of): both lines, not empty, the other not the whole message nor holding the window's line; else
 # //// the routes of the window question alone.
+# //// Version 7 (the full turn on osiris, 06.12): « …, puis choisis le client X » stayed in the pole's part, so the split names the
+# //// window's fields (client, reference, date) and puts each piece on one side wherever it stands; and Nora, told only that « the
+# //// pole's part » was handed, said work nobody had was « déjà prise en charge », so her line quotes the part the pole was given.
 _ROUTER_WINDOW_BOTH_FLAG = "router_window_both"
 _WINDOW_BOTH_SYSTEM = _WINDOW_QUESTION_SYSTEM[: _WINDOW_QUESTION_SYSTEM.index("Tu réponds par UN SEUL mot")] + (
     "Réponds « deux » si le message demande les deux à la fois : un travail de cette fenêtre, et aussi un autre travail de "
@@ -4326,10 +4329,11 @@ _WINDOW_BOTH_BODY = (  # //// Neoffice — #3896 version 5: the pole is handed i
 )
 _WINDOW_PART_SYSTEM = (  # //// Neoffice — #3896 version 6: the message split in two lines, the pole gets the other one
     "Tu aides le routeur de Neoffice. La personne écrit depuis le tiroir de Nora, à côté d'une fenêtre de saisie du bureau "
-    "ouverte, dont le titre est donné, et son message demande deux choses. Le travail de la fenêtre, c'est tout ce qui se saisit "
-    "dans cette fenêtre : la remplir ou la compléter, y mettre une durée, des travaux ou des tâches, des articles, un "
-    "kilométrage, une remarque ou une note. L'autre travail, c'est le reste du message. Sépare le message en deux lignes, sans "
-    "rien ajouter :\n"
+    "ouverte, dont le titre est donné, et son message demande deux choses. Le travail de la fenêtre, c'est tout ce qui se choisit "
+    "ou se saisit dans cette fenêtre : la remplir ou la compléter, y choisir le client, y mettre une référence, une date, une "
+    "durée, des travaux ou des tâches, des articles, un kilométrage, une remarque ou une note. L'autre travail, c'est le reste du "
+    "message. Chaque morceau du message va d'un seul côté, où qu'il soit dans la phrase, au début, au milieu ou à la fin. Sépare "
+    "le message en deux lignes, sans rien ajouter :\n"
     "FENÊTRE: le travail de la fenêtre, avec les mots de la personne\n"
     "AUTRE: l'autre travail seul, comme une demande complète qu'on comprend sans le reste du message (garde les noms dont il a "
     "besoin : client, article, document ; si l'autre travail dit « lui » ou « leur » d'un nom donné dans le message, écris ce "
@@ -4341,8 +4345,16 @@ _WINDOW_PART_QUOTES = "\"'«»“”‘’ *"
 _WINDOW_PART_LABELS = ("fenetre", "autre")  # the two labels the model is asked to write, read as a format (not a decision)
 
 
-def _window_both_hint(pole: str) -> str:
-    """The line the orchestrator gets after the window's instruction, for a turn whose pole's part is already handed to ``pole``."""
+def _window_both_hint(pole: str, part: str = "") -> str:
+    """The line the orchestrator gets after the window's instruction, for a turn whose pole's part is already handed to ``pole``.
+    ``part``: the text the pole was given (#3896 version 7), so that Nora knows what is handed and what is hers."""
+    if part:  # //// Neoffice — #3896 version 7: without it, Nora said work nobody had was « déjà prise en charge » by the pole
+        return (
+            f"[Route: this message also asks for work of the {pole} pole. ONLY this part is ALREADY handed to the {pole} pole, which "
+            f"answers the person on its own: « {part} ». Do everything else the message asks for the window (fill it in or answer "
+            f"about it). Do NOT call kanban_create; do not do, answer, promise or repeat that part; and never say that anything "
+            f"else of the message is handed to the {pole} pole.]"
+        )
     return (
         f"[Route: this message also asks for work of the {pole} pole. That part is ALREADY handed to the {pole} pole, which answers "
         f"the person on its own. Do ONLY the window's part (fill it in or answer about it). Do NOT call kanban_create, and do not do, "
@@ -6574,7 +6586,7 @@ def route_chat_message(
     def _and_the_window(decision: dict) -> dict:
         if not _window_both:
             return decision
-        return {**decision, "routed": False, "category": "DIRECT", "agent_hint": _WINDOW_HINT + "\n" + _window_both_hint(category)}
+        return {**decision, "routed": False, "category": "DIRECT", "agent_hint": _WINDOW_HINT + "\n" + _window_both_hint(category, _window_part)}  # //// Neoffice — #3896 v7
     # //// END Neoffice ////
 
     _head_start = category if category in POLES else None
