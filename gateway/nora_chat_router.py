@@ -4316,6 +4316,10 @@ _WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
 # //// Version 7 (the full turn on osiris, 06.12): « …, puis choisis le client X » stayed in the pole's part, so the split names the
 # //// window's fields (client, reference, date) and puts each piece on one side wherever it stands; and Nora, told only that « the
 # //// pole's part » was handed, said work nobody had was « déjà prise en charge », so her line quotes the part the pole was given.
+# //// Version 8 (the next turn): asked « que le pôle choisisse la référence », Nora promised it for the pole, so her line says the
+# //// window's work is hers whoever the message names. And « … chez X et envoie-leur … » gave the pole « Envoie-leur … » without X:
+# //// asked to write the name, the model kept « envoie-leur » every time, so (8b) a third line names what the pronoun stands for,
+# //// added to the part between brackets when the message holds it word for word.
 _ROUTER_WINDOW_BOTH_FLAG = "router_window_both"
 _WINDOW_BOTH_SYSTEM = _WINDOW_QUESTION_SYSTEM[: _WINDOW_QUESTION_SYSTEM.index("Tu réponds par UN SEUL mot")] + (
     "Réponds « deux » si le message demande les deux à la fois : un travail de cette fenêtre, et aussi un autre travail de "
@@ -4333,16 +4337,20 @@ _WINDOW_PART_SYSTEM = (  # //// Neoffice — #3896 version 6: the message split 
     "ou se saisit dans cette fenêtre : la remplir ou la compléter, y choisir le client, y mettre une référence, une date, une "
     "durée, des travaux ou des tâches, des articles, un kilométrage, une remarque ou une note. L'autre travail, c'est le reste du "
     "message. Chaque morceau du message va d'un seul côté, où qu'il soit dans la phrase, au début, au milieu ou à la fin. Sépare "
-    "le message en deux lignes, sans rien ajouter :\n"
+    "le message, sans rien ajouter :\n"  # //// Neoffice — #3896 version 8b: three lines
     "FENÊTRE: le travail de la fenêtre, avec les mots de la personne\n"
     "AUTRE: l'autre travail seul, comme une demande complète qu'on comprend sans le reste du message (garde les noms dont il a "
     "besoin : client, article, document ; si l'autre travail dit « lui » ou « leur » d'un nom donné dans le message, écris ce "
     "nom ; n'ajoute rien, ne reprends rien du travail de la fenêtre)\n"
-    "Tu réponds par ces deux lignes, rien d'autre."
+    # //// Neoffice — #3896 version 8b: a third line names what a pronoun of the other work stands for
+    "NOM: si l'autre travail désigne par un pronom (lui, leur, le, la, l', les) un client, une personne, une société, un article "
+    "ou un document que le message nomme ailleurs, ce nom, recopié tel quel du message ; sinon, laisse vide\n"
+    "Tu réponds toujours par ces trois lignes, dans cet ordre (FENÊTRE, AUTRE, NOM), rien d'autre."
 )
 _WINDOW_PART_MAX_TOKENS = 160
 _WINDOW_PART_QUOTES = "\"'«»“”‘’ *"
-_WINDOW_PART_LABELS = ("fenetre", "autre")  # the two labels the model is asked to write, read as a format (not a decision)
+_WINDOW_PART_LABELS = ("fenetre", "autre", "nom")  # the labels the model is asked to write, read as a format (not a decision)
+_WINDOW_PART_NAME_MAX = (6, 60)  # //// Neoffice — #3896 version 8b: a name, not a sentence (words, characters)
 
 
 def _window_both_hint(pole: str, part: str = "") -> str:
@@ -4353,7 +4361,9 @@ def _window_both_hint(pole: str, part: str = "") -> str:
             f"[Route: this message also asks for work of the {pole} pole. ONLY this part is ALREADY handed to the {pole} pole, which "
             f"answers the person on its own: « {part} ». Do everything else the message asks for the window (fill it in or answer "
             f"about it). Do NOT call kanban_create; do not do, answer, promise or repeat that part; and never say that anything "
-            f"else of the message is handed to the {pole} pole.]"
+            # //// Neoffice — #3896 version 8: the window's work is Nora's, whoever the message asks for it
+            f"else of the message is handed to the {pole} pole. If the message asks the {pole} pole, or anyone else, to do something "
+            f"for the window, do not promise it: the window's work is yours, to do or to ask about.]"
         )
     return (
         f"[Route: this message also asks for work of the {pole} pole. That part is ALREADY handed to the {pole} pole, which answers "
@@ -4384,8 +4394,9 @@ def _window_flat(text: str) -> str:
 
 
 def _window_part_of(raw: Optional[str], msg: str) -> Optional[str]:
-    """The pole's part read from the model's two lines (_WINDOW_PART_SYSTEM), or None. Facts only (rule N1): both lines are
-    there and not empty, and the other one is neither the whole message nor holds the window's line."""
+    """The pole's part read from the model's lines (_WINDOW_PART_SYSTEM), or None. Facts only (rule N1): both lines are
+    there and not empty, and the other one is neither the whole message nor holds the window's line. The name of the third
+    line is added to the part, between brackets, when the message holds it word for word and the part does not."""
     found = {}
     for line in (raw or "").splitlines():
         label, text = _window_part_label(line.strip())
@@ -4394,6 +4405,11 @@ def _window_part_of(raw: Optional[str], msg: str) -> Optional[str]:
     window, other = found.get("fenetre"), found.get("autre")
     if not window or not other or _window_flat(other) == _window_flat(msg) or _window_flat(window) in _window_flat(other):
         return None
+    name = (found.get("nom") or "").strip(_WINDOW_PART_QUOTES)  # //// Neoffice — #3896 version 8b: the name a pronoun stands for
+    flat_name = _window_flat(name)
+    if (flat_name and len(name.split()) <= _WINDOW_PART_NAME_MAX[0] and len(name) <= _WINDOW_PART_NAME_MAX[1]
+            and flat_name in _window_flat(msg) and flat_name not in _window_flat(other) and _window_flat(window) not in flat_name):
+        other = f"{other} ({name})"
     return other[:600]
 
 

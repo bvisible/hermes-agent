@@ -311,6 +311,55 @@ def test_the_hint_quotes_the_part_handed_and_nothing_else_is_said_handed():
     assert R._window_both_hint("projet", "") == R._window_both_hint("projet"), "no part, the line of before"
 
 
+def test_the_hint_says_the_windows_work_is_noras_whoever_the_message_names():
+    """Version 8: asked « … et que le pôle choisisse la référence », Nora promised the reference for the pole (osiris, 06.12).
+    With a part, her line says the window's work is hers, whoever the message asks for it; without one, the line of before."""
+    hint = R._window_both_hint("projet", "Vérifie le stock de filtres à huile")
+    assert "or anyone else, to do something for the window, do not promise it" in hint
+    assert "the window's work is yours, to do or to ask about" in hint
+    assert "the window's work is yours" not in R._window_both_hint("projet")
+
+
+def test_the_split_asks_a_third_line_for_the_name_a_pronoun_stands_for():
+    """Version 8b: « Remplis la fenêtre pour un dépannage chez X et envoie-leur le devis » gave the pole « Envoie-leur le devis »,
+    without X; asked to write the name in the other line, the model kept « envoie-leur ». A third line names it."""
+    split = R._WINDOW_PART_SYSTEM
+    assert "NOM: si l'autre travail désigne par un pronom" in split and "recopié tel quel du message" in split
+    assert "Tu réponds toujours par ces trois lignes, dans cet ordre (FENÊTRE, AUTRE, NOM)" in split
+    assert "n'ajoute rien, ne reprends rien du travail de la fenêtre" in split
+
+
+NAMED = "Remplis la fenêtre pour un dépannage chez Zeta SA et envoie-leur le devis de la semaine passée"
+
+
+def _named(name_line):
+    return f"FENÊTRE: Remplis la fenêtre pour un dépannage chez Zeta SA\nAUTRE: Envoie-leur le devis de la semaine passée{name_line}"
+
+
+@pytest.mark.parametrize("name_line, part", [
+    ("\nNOM: Zeta SA", "Envoie-leur le devis de la semaine passée (Zeta SA)"),
+    ("\nNOM: « Zeta SA »", "Envoie-leur le devis de la semaine passée (Zeta SA)"),
+    ("\nnom :   zeta sa  ", "Envoie-leur le devis de la semaine passée (zeta sa)"),
+    ("\nNOM:", "Envoie-leur le devis de la semaine passée"),
+    ("", "Envoie-leur le devis de la semaine passée"),
+    ("\nNOM: Omega SA", "Envoie-leur le devis de la semaine passée"),
+    ("\nNOM: le devis", "Envoie-leur le devis de la semaine passée"),
+    ("\nNOM: un dépannage chez Zeta SA et envoie-leur le devis", "Envoie-leur le devis de la semaine passée"),
+    ("\nNOM: Remplis la fenêtre pour un dépannage chez Zeta SA", "Envoie-leur le devis de la semaine passée"),
+])
+def test_the_name_a_pronoun_stands_for_is_added_when_the_message_holds_it(name_line, part):
+    """The code adds the third line's name to the part, between brackets, only on facts: the message holds it word for word,
+    the part does not yet, and it is a name (6 words and 60 characters at most) that does not hold the window's work."""
+    assert R._window_part_of(_named(name_line), NAMED) == part
+
+
+def test_a_name_line_first_or_alone_changes_nothing_of_what_is_refused():
+    raw = "NOM: Zeta SA\nFENÊTRE: Remplis la fenêtre pour un dépannage chez Zeta SA\nAUTRE: Envoie-leur le devis"
+    assert R._window_part_of(raw, NAMED) == "Envoie-leur le devis (Zeta SA)"
+    assert R._window_part_of("NOM: Zeta SA\nAUTRE: Envoie-leur le devis", NAMED) is None, "no window line, no part"
+    assert R._window_part_of("NOM: Zeta SA", NAMED) is None
+
+
 def test_a_task_that_cannot_be_made_still_gives_the_window_to_nora(turn):
     turn.made["refuse"] = True
     decision = turn(both("ventes"))
