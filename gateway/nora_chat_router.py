@@ -34,6 +34,7 @@ import logging
 
 from gateway.neoffice_scope import with_launch_profile_secrets  # //// Neoffice — see route_chat_message
 import re
+import unicodedata  # //// Neoffice — #3896: the labels of the pole's part, read without accents
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -4304,17 +4305,40 @@ _WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
 # //// question alone. Measured on osiris, 06.12: the third answer inside the window question moved one-work questions (k10 to the
 # //// window), so the window question is never changed; a plain « two things? oui/non » said « oui » to one-work orders of the
 # //// window (« Ajoute une remarque … », 5 of 53) and to two works of one pole. Off: the calls and routes of before, to the byte (N4).
+# //// The pole never gets the whole message (version 5): handed « Remplis la fenêtre … et dis-moi quand nous sommes intervenus »
+# //// with a line telling it to leave the window alone, the projet pole created a project and an activity, and the ventes pole
+# //// rewrote a draft quote for « Mets deux heures dans la durée et … » (osiris, 06.12, the full turn). After « deux » and a pole,
+# //// the model splits the message in two lines, the window's work and the other work (_WINDOW_PART_SYSTEM), and the pole's task is
+# //// made of the other line only. A plain « rewrite the other work » kept « ajoute la courroie dans les travaux » in the pole's
+# //// part (6 of 24, osiris, 06.12): asked to place each piece on one side, the model placed them all (10 of 10). The code checks
+# //// facts only (_window_part_of): both lines, not empty, the other not the whole message nor holding the window's line; else
+# //// the routes of the window question alone.
 _ROUTER_WINDOW_BOTH_FLAG = "router_window_both"
 _WINDOW_BOTH_SYSTEM = _WINDOW_QUESTION_SYSTEM[: _WINDOW_QUESTION_SYSTEM.index("Tu réponds par UN SEUL mot")] + (
     "Réponds « deux » si le message demande les deux à la fois : un travail de cette fenêtre, et aussi un autre travail de "
     "Neoffice qui lit ou écrit d'autres données de l'entreprise. "
     "Tu réponds par UN SEUL mot : oui, non ou deux. Aucune ponctuation, aucune explication."
 )
-_WINDOW_BOTH_BODY = (
-    "[The person wrote from the drawer beside a window of the desk, and their message also asks for that window to be filled in or "
-    "answered: NORA does that part beside you, with the window's own tools. Do only the part of the message that is your pole's "
-    "work; do not fill in, describe or ask about the window.]"
+_WINDOW_BOTH_BODY = (  # //// Neoffice — #3896 version 5: the pole is handed its part alone, below this line
+    "[The person wrote from the drawer beside a window of the desk. Their message also asked for that window's work, which NORA "
+    "does beside you with the window's own tools. Below is only the part that is yours: do that, and nothing for the window "
+    "(do not create, fill in or change a document for it, and do not describe or ask about it).]"
 )
+_WINDOW_PART_SYSTEM = (  # //// Neoffice — #3896 version 6: the message split in two lines, the pole gets the other one
+    "Tu aides le routeur de Neoffice. La personne écrit depuis le tiroir de Nora, à côté d'une fenêtre de saisie du bureau "
+    "ouverte, dont le titre est donné, et son message demande deux choses. Le travail de la fenêtre, c'est tout ce qui se saisit "
+    "dans cette fenêtre : la remplir ou la compléter, y mettre une durée, des travaux ou des tâches, des articles, un "
+    "kilométrage, une remarque ou une note. L'autre travail, c'est le reste du message. Sépare le message en deux lignes, sans "
+    "rien ajouter :\n"
+    "FENÊTRE: le travail de la fenêtre, avec les mots de la personne\n"
+    "AUTRE: l'autre travail seul, comme une demande complète qu'on comprend sans le reste du message (garde les noms dont il a "
+    "besoin : client, article, document ; si l'autre travail dit « lui » ou « leur » d'un nom donné dans le message, écris ce "
+    "nom ; n'ajoute rien, ne reprends rien du travail de la fenêtre)\n"
+    "Tu réponds par ces deux lignes, rien d'autre."
+)
+_WINDOW_PART_MAX_TOKENS = 160
+_WINDOW_PART_QUOTES = "\"'«»“”‘’ *"
+_WINDOW_PART_LABELS = ("fenetre", "autre")  # the two labels the model is asked to write, read as a format (not a decision)
 
 
 def _window_both_hint(pole: str) -> str:
@@ -4327,7 +4351,40 @@ def _window_both_hint(pole: str) -> str:
 
 
 class _WindowBoth(str):
-    """The pole of a turn asking for two things (_WINDOW_BOTH_SYSTEM): that pole's task, then the window's own path (#3896)."""
+    """The pole of a turn asking for two things (_WINDOW_BOTH_SYSTEM): that pole's task, then the window's own path (#3896).
+    ``part``: the pole's work alone, the other line of the model's split (_WINDOW_PART_SYSTEM); its task is made of it, never of
+    the message."""
+
+    part: str = ""  # //// Neoffice — #3896 version 5
+
+
+def _window_part_label(line: str) -> tuple:
+    """(label, text) of a line « LABEL: text » written by the model, the label without accents nor case; ("", line) otherwise."""
+    head, sep, text = line.partition(":")
+    if not sep:
+        return "", line
+    label = unicodedata.normalize("NFKD", head.strip(_WINDOW_PART_QUOTES)).encode("ascii", "ignore").decode().casefold()
+    return label, text.strip().strip(_WINDOW_PART_QUOTES).strip()
+
+
+def _window_flat(text: str) -> str:
+    return " ".join((text or "").split()).strip(_WINDOW_PART_QUOTES).casefold()
+
+
+def _window_part_of(raw: Optional[str], msg: str) -> Optional[str]:
+    """The pole's part read from the model's two lines (_WINDOW_PART_SYSTEM), or None. Facts only (rule N1): both lines are
+    there and not empty, and the other one is neither the whole message nor holds the window's line."""
+    found = {}
+    for line in (raw or "").splitlines():
+        label, text = _window_part_label(line.strip())
+        if label in _WINDOW_PART_LABELS and text and label not in found:
+            found[label] = text
+    window, other = found.get("fenetre"), found.get("autre")
+    if not window or not other or _window_flat(other) == _window_flat(msg) or _window_flat(window) in _window_flat(other):
+        return None
+    return other[:600]
+
+
 # //// END Neoffice ////
 _ROUTER_LEAD_MAX_TOKENS = 48  # the lead (6 to 15 tokens measured) and the word
 _ROUTER_LEAD = (
@@ -4528,11 +4585,11 @@ def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[...
             f"qui précède, garde le pôle « {prior['pole']} ».]\n{user_content}"
         )
 
-    def ask(system: str, content: str, read: Callable[[str], Any]) -> Any:  # //// Neoffice — #3896: `read`
+    def ask(system: str, content: str, read: Callable[[str], Any], tokens: int = 8) -> Any:  # //// Neoffice — #3896: `read`
         resp = call_llm_fn(
             task="nora_chat_routing",
             messages=[{"role": "system", "content": system}, {"role": "user", "content": content}],
-            max_tokens=8,
+            max_tokens=tokens,  # //// Neoffice — #3896: the closed questions 8, the pole's part _WINDOW_PART_MAX_TOKENS
             temperature=0.0,
             timeout=timeout,
             main_runtime=main_runtime,
@@ -4565,8 +4622,18 @@ def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[...
             logger.info("nora_chat_router: window both question → %s", "oui" if two else "non")
             if two:
                 word = routed.result(timeout=2 * timeout + 2)
-                if word in POLES:
-                    return _WindowBoth(word)
+                part = None  # //// Neoffice — #3896 version 5
+                if word in POLES:  # the pole's work alone, rewritten by the model: its task is made of it (version 5)
+                    try:
+                        part = ask(_WINDOW_PART_SYSTEM, both_content, lambda raw: _window_part_of(raw, msg),
+                                   _WINDOW_PART_MAX_TOKENS)
+                    except Exception as exc:  # noqa: BLE001 — the routes of the window question alone
+                        logger.warning("nora_chat_router: window both part failed: %s", exc)
+                    logger.info("nora_chat_router: window both part → %s", f"{len(part)} chars" if part else "none")
+                if part:
+                    chosen = _WindowBoth(word)
+                    chosen.part = part
+                    return chosen
                 return _WindowChoice("DIRECT") if verdict else word
         # //// END Neoffice ////
         if verdict:
@@ -6052,6 +6119,7 @@ def route_chat_message(
     )
     _window_chosen = False  # //// Neoffice — set below when the model answers « fenetre » for a turn from a window (#3430, 28.11)
     _window_both = False  # //// Neoffice — set below for a turn asking for two things, one of them a pole's (#3896)
+    _window_part = ""  # //// Neoffice — #3896: the pole's work alone, rewritten by the model; its task is made of it
     # //// END Neoffice ////
     if (  # //// Neoffice — never for a note (#1040) nor a space turn (step 3)
         not _note_request
@@ -6136,7 +6204,7 @@ def route_chat_message(
             window_line=_window_line_of(page_context),  # //// Neoffice — #3601, see _window_line_of
         )
         if isinstance(category, _WindowBoth) and category in POLES:  # //// Neoffice — #3896: the pole's task, then the window
-            _window_both, _window_turn, category = True, False, str(category)
+            _window_both, _window_turn, _window_part, category = True, False, category.part, str(category)
         elif category in POLES or category == "recurrent":
             _window_turn = False
         else:
@@ -6581,7 +6649,9 @@ def route_chat_message(
             # Scaffolding fed to the worker LLM is ENGLISH (better model comprehension);
             # the user-facing REPLY stays in the user's language via the directive appended
             # below ([Reply to the user in <lang>]). grep "//// Neoffice".
-            _body = message
+            # //// Neoffice — #3896: a turn for both gives its pole the pole's part alone, never the window's (see _window_part_of)
+            _task_message = _window_part if (_window_both and _window_part) else message
+            _body = _task_message
             _film_prev = (_CONV_HISTORY.get(conversation_id) or [])[:-1]  # prior turns (drop current)
             # //// Neoffice — accepted briefing offer: inject the proposed action so "oui"
             # leads straight to it. Takes priority over the film/prior context. grep "//// Neoffice".
@@ -6592,7 +6662,7 @@ def route_chat_message(
                     f"Proposed action: {(_offer.get('action_en') or '').strip()} "
                     "The user's reply is below; if it is affirmative, carry out the proposed "
                     "action NOW and present the result — do not merely acknowledge.]"
-                    f"\n\n{message}"
+                    f"\n\n{_task_message}"  # //// Neoffice — #3896: the pole's part
                 )
             elif _film_prev:
                 _film_lines = "\n".join(f"  {i + 1}. {t}" for i, t in enumerate(_film_prev))
@@ -6611,17 +6681,17 @@ def route_chat_message(
                     "note…) the user did not explicitly ask for in this thread. "
                     + _BARE_YES_RULE +  # //// Neoffice — see _BARE_YES_RULE
                     " Current message below.]"
-                    f"\n\n{message}"
+                    f"\n\n{_task_message}"  # //// Neoffice — #3896: the pole's part
                 )
             elif prior and prior.get("pole") and prior.get("msg"):
                 _body = (
                     f"[Conversation follow-up — the user first asked: « {prior['msg'][:300]} ». "
                     "The message below refines/continues that request; interpret it in that "
                     "context (a bare name = a customer to filter by).]"
-                    f"\n\n{message}"
+                    f"\n\n{_task_message}"  # //// Neoffice — #3896: the pole's part
                 )
             elif _fresh_yes:  # //// Neoffice — a yes in a fresh thread points at nothing (#1065)
-                _body = f"{_FRESH_THREAD_HINT}\n\n{message}"
+                _body = f"{_FRESH_THREAD_HINT}\n\n{_task_message}"
             # //// Neoffice — the job the user is looking at (docked job panel, 05.09). The
             # desk sends its page context with every message; without it a worker asked
             # about « ce chantier » invented a job number (RT445566, live on osiris).
@@ -6641,7 +6711,7 @@ def route_chat_message(
             # //// is code doing what the model was being trusted to do.
             _pc_src = "Page context — the user is on building job"
             if not _pc_project:
-                _m_proj = re.search(r"\bPROJ-\d+\b", str(message or ""), re.IGNORECASE)
+                _m_proj = re.search(r"\bPROJ-\d+\b", str(_task_message or ""), re.IGNORECASE)
                 if _m_proj:
                     _pc_project = _m_proj.group(0).upper()
                     # Say where it came from: the anchor must never claim a page the
@@ -6654,10 +6724,10 @@ def route_chat_message(
             elif _doc_anchor := document_page_anchor(page_context):
                 _body = _doc_anchor + "\n\n" + _body
             # //// Neoffice — « ce produit » that nothing names, see unnamed_document_hint.
-            elif _unnamed := unnamed_document_hint(message, page_context, _film_prev):
+            elif _unnamed := unnamed_document_hint(_task_message, page_context, _film_prev):
                 _body = _unnamed + "\n\n" + _body
             # //// Neoffice — « à quatre pièces » is a quantity, see quantity_change_hint.
-            if _qty_hint := quantity_change_hint(message):
+            if _qty_hint := quantity_change_hint(_task_message):
                 _body = _qty_hint + "\n\n" + _body
             # //// Neoffice — a letter to post: the one tool that writes it, said in the task (21.10)
             if _letter_turn and category == "support":
@@ -6708,11 +6778,12 @@ def route_chat_message(
             from gateway import nora_skill_preload
 
             _said_before = [line[6:] for line in reversed(_CONV_HISTORY.get(conversation_id) or []) if line.startswith("User: ")]
-            _preloaded = nora_skill_preload.choose(category, message, [line for line in _said_before if line != (message or "")[:240]])
+            # //// Neoffice — #3896: the pole's part chooses its skills; the history still drops the whole message
+            _preloaded = nora_skill_preload.choose(category, _task_message, [line for line in _said_before if line != (message or "")[:240]])
             # //// END Neoffice ////
             task_id = kanban_db.create_task(
                 conn,
-                title=_task_title(message, prior),  # //// Neoffice — a bare yes, by what it confirms ////
+                title=_task_title(_task_message, prior),  # //// Neoffice — a bare yes, by what it confirms; #3896: the pole's part ////
                 body=_body,
                 assignee=category,
                 created_by="nora-chat-router",
@@ -6728,7 +6799,7 @@ def route_chat_message(
             try:
                 _ask_the_shape_later(
                     category,
-                    message,
+                    _task_message,  # //// Neoffice — #3896: the pole's part
                     chat_user,
                     deliver_extra,
                     _film_for_the_fast_answer(conversation_id),

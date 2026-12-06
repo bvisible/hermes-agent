@@ -7,7 +7,10 @@ the window's half was lost. Where `neoffice: {router_window_both: true}` is in a
 the site key hermes_router_window_both) and the closed question of #3783 is asked, a second closed question is asked at the
 same time: the same question with a third answer, « deux », of which only « deux » is read. The model says it, no word in the
 code (rule N1). « deux » and a pole from the classifier: the pole gets its task, told that the window's part is done beside it, and the turn goes on to Nora with the
-window's instruction, told that the pole's part is handed. The window question itself is never changed. Rule N4: with the
+window's instruction, told that the pole's part is handed. The pole gets its part alone, never the whole message (version 5:
+handed the whole message, a pole did the window's work on osiris): the model splits the message in two lines, « FENÊTRE: … » and
+« AUTRE: … », and the pole's task is made of the second (version 6: asked to rewrite the other work alone, the model kept the
+window's work in it). The window question itself is never changed. Rule N4: with the
 key off the question, its prompt and every route are those of before, to the byte. All names are invented.
 """
 
@@ -23,6 +26,9 @@ from gateway import nora_chat_router as R
 TITLE = "Nouvelle intervention"
 MIXED = "Remplis la fenêtre pour un contrôle annuel chez Alpha Sàrl et envoie-leur la facture du mois par e-mail"
 STOCK = "Combien de filtres reste-t-il en stock ?"
+PART = "Envoie à Alpha Sàrl la facture du mois par e-mail"
+WINDOW_WORK = "Remplis la fenêtre pour un contrôle annuel chez Alpha Sàrl"
+SPLIT = f"FENÊTRE: {WINDOW_WORK}\nAUTRE: {PART}"
 TASKS = "Quelles tâches prévoir pour ce service annuel ?"
 _ID = "w-0123456789abcdef"
 _PAGE = {"route": "List/Project", "surface": "assistant_drawer", "window_key": "nora_window_fill",
@@ -49,17 +55,18 @@ def keys(home, question=True, both=True):
     R._router_flags_seen.clear()
 
 
-def model(question, classifier, both="non"):
-    """A model that answers the window question with ``question``, the question of two things with ``both`` and the classifier
-    with ``classifier`` (an Exception is raised). Each call is recorded with what it was."""
+def model(question, classifier, both="non", part=SPLIT):
+    """A model that answers the window question with ``question``, the question of two things with ``both``, the pole's part
+    with ``part`` and the classifier with ``classifier`` (an Exception is raised). Each call is recorded with what it was."""
     calls = []
 
     def call(**kwargs):
         system = kwargs["messages"][0]["content"]
         kind = ("question" if system == R._WINDOW_QUESTION_SYSTEM
-                else "both" if system == getattr(R, "_WINDOW_BOTH_SYSTEM", None) else "classifier")
+                else "both" if system == getattr(R, "_WINDOW_BOTH_SYSTEM", None)
+                else "part" if system == getattr(R, "_WINDOW_PART_SYSTEM", None) else "classifier")
         calls.append((kind, kwargs))
-        answer = {"question": question, "both": both, "classifier": classifier}[kind]
+        answer = {"question": question, "both": both, "part": part, "classifier": classifier}[kind]
         if isinstance(answer, Exception):
             raise answer
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
@@ -116,7 +123,7 @@ def test_two_things_and_a_pole_is_the_window_and_that_pole(home, window, pole):
     keys(home)
     call, _ = model(window, pole, both="deux")
     said = R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
-    assert isinstance(said, R._WindowBoth) and said == pole
+    assert isinstance(said, R._WindowBoth) and said == pole and said.part == PART
 
 
 @pytest.mark.parametrize("classifier", ["direct", "", RuntimeError("busy")])
@@ -149,7 +156,7 @@ def test_a_failed_window_question_is_direct_whatever_the_second_says(home):
 
 def test_the_three_calls_run_at_the_same_time(home, monkeypatch):
     keys(home)
-    call, calls = model("non", "ventes", both="deux")
+    call, calls = model("non", "ventes", both="non")
 
     def slow(**kwargs):
         time.sleep(0.6)
@@ -159,6 +166,49 @@ def test_the_three_calls_run_at_the_same_time(home, monkeypatch):
     assert R.classify(MIXED, call_llm_fn=slow, main_runtime=None, window=TITLE) == "ventes"
     assert time.monotonic() - started < 1.2, "one after the other would take 1.8 s"
     assert {what for what, _ in calls} == {"question", "both", "classifier"}
+
+
+def test_the_poles_part_is_asked_after_two_things_and_a_pole_only_with_the_message_alone(home):
+    keys(home)
+    call, calls = model("non", "projet", both="deux")
+    prior = {"msg": "Combien d'heures sur cette réparation ?", "pole": "projet"}
+    R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE, prior=prior)
+    assert [what for what, _ in calls][-1] == "part", "after the three questions, never beside them"
+    (asked,) = of(calls, "part")
+    assert asked["messages"][1]["content"] == f"[Fenêtre « {TITLE} ».]\n{MIXED}", "never the turn before"
+    assert asked["max_tokens"] == R._WINDOW_PART_MAX_TOKENS and asked["temperature"] == 0.0
+    for both, classifier in (("non", "projet"), ("oui", "projet"), ("deux", "direct"), ("deux", RuntimeError("busy"))):
+        call, calls = model("non", classifier, both=both)
+        R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
+        assert of(calls, "part") == [], (both, classifier)
+
+
+@pytest.mark.parametrize("part", [
+    "", "   ", PART, f"« {PART} »",  # no split at all
+    "AUTRE: ", f"FENÊTRE: {WINDOW_WORK}", f"FENÊTRE: {WINDOW_WORK}\nAUTRE:  « » ",  # the other line missing or empty
+    f"AUTRE: {PART}", f"FENÊTRE:\nAUTRE: {PART}",  # the window's line missing or empty: not two works
+    f"FENÊTRE: {WINDOW_WORK}\nAUTRE: {MIXED}", f"FENÊTRE: {WINDOW_WORK}\nAUTRE: « {MIXED.upper()} »",  # the whole message again
+    f"FENÊTRE: {WINDOW_WORK}\nAUTRE: {WINDOW_WORK} et {PART}",  # the window's work in the pole's part
+    RuntimeError("box down"),
+])
+def test_a_part_that_is_not_one_is_the_route_of_the_window_question(home, part):
+    keys(home)
+    call, _ = model("oui", "projet", both="deux", part=part)
+    assert isinstance(R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE), R._WindowChoice)
+    call, _ = model("non", "ventes", both="deux", part=part)
+    said = R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
+    assert said == "ventes" and not isinstance(said, (R._WindowChoice, R._WindowBoth)), "the pole, as before the key"
+
+
+def test_the_part_is_read_as_a_fact_only():
+    assert R._window_part_of(SPLIT, MIXED) == PART
+    assert R._window_part_of(f"\n**Fenetre** : « {WINDOW_WORK} »\n\n  **autre** : « {PART} »\nVoilà.", MIXED) == PART, \
+        "the labels without accents, case nor marks; the text without quotes"
+    assert R._window_part_of(f"AUTRE: {PART}\nFENÊTRE: {WINDOW_WORK}", MIXED) == PART, "in either order"
+    assert R._window_part_of(f"FENÊTRE: {WINDOW_WORK}\nAUTRE: {PART}\nAUTRE: Relance-les", MIXED) == PART, "the first of each"
+    assert R._window_part_of(f"FENÊTRE: x\nAUTRE: Envoie : la facture", MIXED) == "Envoie : la facture", "a colon in the text"
+    assert R._window_part_of(None, MIXED) is None
+    assert R._window_part_of(f"FENÊTRE: x\nAUTRE: {'y' * 900}", MIXED) == "y" * 600
 
 
 def test_the_flag_is_read_like_the_others(home):
@@ -227,12 +277,19 @@ def turn(monkeypatch):
     return route
 
 
+def both(pole, part=PART):
+    said = R._WindowBoth(pole)
+    said.part = part
+    return said
+
+
 def test_a_turn_for_both_gives_the_pole_its_task_and_the_window_to_nora(turn):
-    decision = turn(R._WindowBoth("ventes"))
+    decision = turn(both("ventes"))
     (task,) = turn.made["created"]
     assert task["assignee"] == "ventes"
     assert task["body"].startswith(R._WINDOW_BOTH_BODY + "\n\n"), "the pole is told the window's part is done beside it"
-    assert MIXED in task["body"]
+    assert PART in task["body"] and "Remplis la fenêtre" not in task["body"], "its part alone, never the window's"
+    assert "Remplis" not in task["title"]
     assert decision["routed"] is False and decision["category"] == "DIRECT", "the webhook runs Nora after the pole's task"
     assert decision["agent_hint"] == R._WINDOW_HINT + "\n" + R._window_both_hint("ventes")
     assert decision["task_id"] == "t_new" and decision["ack"], "the pole's acknowledgement went out"
@@ -246,12 +303,13 @@ def test_the_hint_names_the_pole_and_forbids_handing_its_part_again():
 
 def test_a_task_that_cannot_be_made_still_gives_the_window_to_nora(turn):
     turn.made["refuse"] = True
-    decision = turn(R._WindowBoth("ventes"))
+    decision = turn(both("ventes"))
     assert decision["routed"] is False and decision["agent_hint"] == R._WINDOW_HINT, "the window's instruction, the pole's part to her"
 
 
 def test_a_fast_answer_for_both_answers_the_poles_part_and_gives_the_window_to_nora(turn):
-    decision = turn(R._WindowBoth("compta"), message="Remplis la fenêtre et dis-moi combien ce client nous doit", fast="Il doit 120 CHF.")
+    decision = turn(both("compta", "Combien ce client nous doit-il ?"), message="Remplis la fenêtre et dis-moi combien ce client nous doit",
+                    fast="Il doit 120 CHF.")
     assert turn.made["created"] == [], "the fast answer is the pole's part"
     assert decision["routed"] is False and decision["agent_hint"] == R._WINDOW_HINT + "\n" + R._window_both_hint("compta")
 
