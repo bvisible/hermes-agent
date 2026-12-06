@@ -106,6 +106,17 @@ def test_the_second_question_is_the_window_question_with_a_third_answer():
         True, True, True, False, False, False, False, True]
 
 
+def test_the_second_question_says_deux_wherever_each_work_stands():
+    """Version 9: 6 mixed sentences of 33 did not reach « deux » (osiris, 06.12): the window's work said last (« Commande deux
+    balais … et note le kilométrage »), or asked of the pole (« … et que le pôle remplisse la fenêtre »); those going to a pole
+    alone gave it the whole message again. The « deux » rule names the window's work and says both cases."""
+    both = R._WINDOW_BOTH_SYSTEM
+    assert "Réponds « deux », et non « oui » ni « non », dès que le message demande un travail de cette fenêtre" in both
+    assert "où que soit chacun dans la phrase, au début, au milieu ou à la fin" in both
+    assert "un travail de la fenêtre que le message demande à quelqu'un d'autre reste un travail de la fenêtre" in both
+    assert both.index("Réponds « oui »") < both.index("Réponds « deux »"), "the rules of « oui » and « non » come first, unchanged"
+
+
 def test_the_window_question_is_never_changed_and_the_second_sees_the_message_alone(home):
     keys(home)
     call, calls = model("non", "projet", both="non")

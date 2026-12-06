@@ -4320,10 +4320,16 @@ _WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
 # //// window's work is hers whoever the message names. And « … chez X et envoie-leur … » gave the pole « Envoie-leur … » without X:
 # //// asked to write the name, the model kept « envoie-leur » every time, so (8b) a third line names what the pronoun stands for,
 # //// added to the part between brackets when the message holds it word for word.
+# //// Version 9 (the 8b turn and measure): 6 mixed sentences of 33 did not reach « deux », the window's work said last or asked of
+# //// the pole, and those going to a pole alone gave it the whole message again; the « deux » rule now says so, the rest is unchanged.
 _ROUTER_WINDOW_BOTH_FLAG = "router_window_both"
 _WINDOW_BOTH_SYSTEM = _WINDOW_QUESTION_SYSTEM[: _WINDOW_QUESTION_SYSTEM.index("Tu réponds par UN SEUL mot")] + (
-    "Réponds « deux » si le message demande les deux à la fois : un travail de cette fenêtre, et aussi un autre travail de "
-    "Neoffice qui lit ou écrit d'autres données de l'entreprise. "
+    # //// Neoffice — #3896 version 9: « deux » wherever each work stands; window work asked of a pole stays the window's
+    "Réponds « deux », et non « oui » ni « non », dès que le message demande un travail de cette fenêtre (la remplir, y choisir le "
+    "client, y mettre une référence, une date, une durée, des travaux ou des tâches, des articles, un kilométrage, une remarque) "
+    "et aussi un autre travail de Neoffice qui lit ou écrit d'autres données de l'entreprise, où que soit chacun dans la phrase, "
+    "au début, au milieu ou à la fin ; un travail de la fenêtre que le message demande à quelqu'un d'autre reste un travail de la "
+    "fenêtre. "
     "Tu réponds par UN SEUL mot : oui, non ou deux. Aucune ponctuation, aucune explication."
 )
 _WINDOW_BOTH_BODY = (  # //// Neoffice — #3896 version 5: the pole is handed its part alone, below this line
