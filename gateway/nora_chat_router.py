@@ -4292,6 +4292,43 @@ _WINDOW_QUESTION_SYSTEM = (
     "Tu réponds par UN SEUL mot : oui ou non. Aucune ponctuation, aucune explication."
 )
 _WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
+# //// Neoffice — neoffice-maintenance#3896, 06.12.2026: a message from a window that asks for the window's work AND a pole's work
+# //// (« remplis la fenêtre … et envoie-leur la facture du mois ») went whole to one pole: the pole cannot see the window and asked
+# //// « laquelle ? », the window's half was lost (osiris, 06.12, the full turn of #3783). Where `neoffice: {router_window_both: true}`
+# //// is written (by the sync, from the site key hermes_router_window_both) and the question above is asked, a second closed
+# //// question is asked at the same time: the same question with a third answer, « deux », for a message that asks for both. The
+# //// model says it (rule N1): no word of the code decides, and only « deux » is read from it. It sees the window's title and the
+# //// message alone, never the line of the turn before: with that line, « Et pour la semaine passée ? » after a pole's turn was read
+# //// as two things. « deux » and a pole from the classifier: the pole gets its task with _WINDOW_BOTH_BODY, then the turn goes on to
+# //// Nora with the window's instruction and _window_both_hint. Any other answer, a failure, or no pole: the routes of the window
+# //// question alone. Measured on osiris, 06.12: the third answer inside the window question moved one-work questions (k10 to the
+# //// window), so the window question is never changed; a plain « two things? oui/non » said « oui » to one-work orders of the
+# //// window (« Ajoute une remarque … », 5 of 53) and to two works of one pole. Off: the calls and routes of before, to the byte (N4).
+_ROUTER_WINDOW_BOTH_FLAG = "router_window_both"
+_WINDOW_BOTH_SYSTEM = _WINDOW_QUESTION_SYSTEM[: _WINDOW_QUESTION_SYSTEM.index("Tu réponds par UN SEUL mot")] + (
+    "Réponds « deux » si le message demande les deux à la fois : un travail de cette fenêtre, et aussi un autre travail de "
+    "Neoffice qui lit ou écrit d'autres données de l'entreprise. "
+    "Tu réponds par UN SEUL mot : oui, non ou deux. Aucune ponctuation, aucune explication."
+)
+_WINDOW_BOTH_BODY = (
+    "[The person wrote from the drawer beside a window of the desk, and their message also asks for that window to be filled in or "
+    "answered: NORA does that part beside you, with the window's own tools. Do only the part of the message that is your pole's "
+    "work; do not fill in, describe or ask about the window.]"
+)
+
+
+def _window_both_hint(pole: str) -> str:
+    """The line the orchestrator gets after the window's instruction, for a turn whose pole's part is already handed to ``pole``."""
+    return (
+        f"[Route: this message also asks for work of the {pole} pole. That part is ALREADY handed to the {pole} pole, which answers "
+        f"the person on its own. Do ONLY the window's part (fill it in or answer about it). Do NOT call kanban_create, and do not do, "
+        f"promise or repeat the {pole} pole's part.]"
+    )
+
+
+class _WindowBoth(str):
+    """The pole of a turn asking for two things (_WINDOW_BOTH_SYSTEM): that pole's task, then the window's own path (#3896)."""
+# //// END Neoffice ////
 _ROUTER_LEAD_MAX_TOKENS = 48  # the lead (6 to 15 tokens measured) and the word
 _ROUTER_LEAD = (
     (
@@ -4398,7 +4435,8 @@ def _router_flag(flag: str) -> bool:
                 config = yaml.safe_load(path.read_text(encoding="utf-8"))
                 section = config.get("neoffice") if isinstance(config, dict) else None
                 if isinstance(section, dict):
-                    flags = {name: section.get(name) is True for name in (_ROUTER_RULES_FLAG, _ROUTER_THINK_FLAG, _ROUTER_WINDOW_QUESTION_FLAG)}  # //// Neoffice — #3783
+                    flags = {name: section.get(name) is True for name in (_ROUTER_RULES_FLAG, _ROUTER_THINK_FLAG, _ROUTER_WINDOW_QUESTION_FLAG,
+                                                                         _ROUTER_WINDOW_BOTH_FLAG)}  # //// Neoffice — #3783, #3896
             except Exception:  # unreadable: off for this file
                 flags = {}
             seen = (stamp, flags)
@@ -4464,6 +4502,12 @@ def _window_question_verdict(raw: str) -> Optional[bool]:  # //// Neoffice — #
     return True if word == "oui" else False if word == "non" else None
 
 
+def _window_both_verdict(raw: str) -> bool:  # //// Neoffice — #3896, see _WINDOW_BOTH_SYSTEM
+    """True for « deux » only, the first word read strictly like the window question's; anything else is False."""
+    match = _WINDOW_QUESTION_WORD_RE.match((raw or "").strip().lower())
+    return bool(match) and match.group(1) == "deux"
+
+
 def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[..., Any], main_runtime: Optional[dict],
                               prior: Optional[dict], timeout: float, ordinary: Callable[[], str]) -> str:
     """A turn from a window, router_window_question on (#3783): the closed question and the classifier of a turn without a window
@@ -4475,6 +4519,8 @@ def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[...
     from concurrent.futures import ThreadPoolExecutor
 
     user_content = f"[Fenêtre « {title} ».]\n{msg[:2000]}" if title else msg[:2000]
+    both = _router_flag(_ROUTER_WINDOW_BOTH_FLAG)  # //// Neoffice — #3896: the message alone, never the turn before
+    both_content = user_content
     if prior and prior.get("pole"):  # the same context line as the classifier's
         user_content = (
             f"[Contexte conversation — message précédent : « {(prior.get('msg') or '')[:200]} » "
@@ -4482,22 +4528,24 @@ def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[...
             f"qui précède, garde le pôle « {prior['pole']} ».]\n{user_content}"
         )
 
-    def ask() -> Optional[bool]:
+    def ask(system: str, content: str, read: Callable[[str], Any]) -> Any:  # //// Neoffice — #3896: `read`
         resp = call_llm_fn(
             task="nora_chat_routing",
-            messages=[{"role": "system", "content": _WINDOW_QUESTION_SYSTEM}, {"role": "user", "content": user_content}],
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": content}],
             max_tokens=8,
             temperature=0.0,
             timeout=timeout,
             main_runtime=main_runtime,
         )
-        return _window_question_verdict(resp.choices[0].message.content or "")
+        return read(resp.choices[0].message.content or "")  # //// Neoffice — #3896: each question reads its own answer
 
     pool = None
     try:
-        pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nora-window-question")
-        asked = pool.submit(contextvars.copy_context().run, ask)
+        pool = ThreadPoolExecutor(max_workers=3 if both else 2, thread_name_prefix="nora-window-question")  # //// #3896: 3
+        asked = pool.submit(contextvars.copy_context().run, ask, _WINDOW_QUESTION_SYSTEM, user_content, _window_question_verdict)
         routed = pool.submit(contextvars.copy_context().run, ordinary)
+        paired = pool.submit(contextvars.copy_context().run, ask, _WINDOW_BOTH_SYSTEM, both_content,
+                             _window_both_verdict) if both else None  # //// #3896
         try:
             verdict = asked.result(timeout=timeout + 2)
         except Exception as exc:  # noqa: BLE001 — degrade, never raise
@@ -4507,6 +4555,20 @@ def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[...
             logger.warning("nora_chat_router: window question unreadable, DIRECT")
             return "DIRECT"
         logger.info("nora_chat_router: window question → %s", "oui" if verdict else "non")
+        # //// Neoffice — #3896: two things asked, and a pole for the other one: that pole's task, then the window
+        if paired is not None:
+            try:
+                two = paired.result(timeout=timeout + 2) is True
+            except Exception as exc:  # noqa: BLE001 — the routes of the window question alone
+                logger.warning("nora_chat_router: window both question failed: %s", exc)
+                two = False
+            logger.info("nora_chat_router: window both question → %s", "oui" if two else "non")
+            if two:
+                word = routed.result(timeout=2 * timeout + 2)
+                if word in POLES:
+                    return _WindowBoth(word)
+                return _WindowChoice("DIRECT") if verdict else word
+        # //// END Neoffice ////
         if verdict:
             return _WindowChoice("DIRECT")
         return routed.result(timeout=2 * timeout + 2)  # the classifier may ask twice (an empty verdict), each call bounded
@@ -5989,6 +6051,7 @@ def route_chat_message(
         and not _canned_text and not _one_off_reminder and not _deck_turn and not _sheet_turn and not _letter_turn
     )
     _window_chosen = False  # //// Neoffice — set below when the model answers « fenetre » for a turn from a window (#3430, 28.11)
+    _window_both = False  # //// Neoffice — set below for a turn asking for two things, one of them a pole's (#3896)
     # //// END Neoffice ////
     if (  # //// Neoffice — never for a note (#1040) nor a space turn (step 3)
         not _note_request
@@ -6072,7 +6135,9 @@ def route_chat_message(
             window=_window_title(page_context),
             window_line=_window_line_of(page_context),  # //// Neoffice — #3601, see _window_line_of
         )
-        if category in POLES or category == "recurrent":
+        if isinstance(category, _WindowBoth) and category in POLES:  # //// Neoffice — #3896: the pole's task, then the window
+            _window_both, _window_turn, category = True, False, str(category)
+        elif category in POLES or category == "recurrent":
             _window_turn = False
         else:
             _window_chosen = isinstance(category, _WindowChoice)  # //// Neoffice — the model's own « fenetre », see _WindowChoice
@@ -6354,7 +6419,7 @@ def route_chat_message(
                                      _FRESH_THREAD_HINT if _fresh_yes else None,
                                      _editor_hint(_editor) if _editor_turn else None,
                                      _mailbox_hint(_mailbox) if _mailbox_turn else None,  # //// Neoffice — #2743
-                                     _WINDOW_HINT if _window_turn else None,  # //// Neoffice — #3430
+                                     _WINDOW_HINT if (_window_turn or _window_both) else None,  # //// Neoffice — #3430, #3896
                                      _LETTER_HINT if _letter_turn else None,  # //// Neoffice — a letter (21.10)
                                      _deck_hint,  # //// Neoffice — a presentation (22.10), a report (05.11)
                                      _sheet_hint,  # //// Neoffice — a workbook, or whether one can be made (23.10)
@@ -6436,6 +6501,14 @@ def route_chat_message(
 
     # //// Neoffice — #3574: the pole is chosen; its worker interpreter starts now, while the fast path below is waited for
     # //// (gateway/neoffice_worker_head_start.py; nothing is started unless the pole's config has worker_head_start: true).
+    # //// Neoffice — a turn for both (#3896): once the pole's part is handed (its task, or the fast answer), the webhook runs Nora for
+    # //// the window's part, with the window's instruction and the line that says the pole's part is handed already.
+    def _and_the_window(decision: dict) -> dict:
+        if not _window_both:
+            return decision
+        return {**decision, "routed": False, "category": "DIRECT", "agent_hint": _WINDOW_HINT + "\n" + _window_both_hint(category)}
+    # //// END Neoffice ////
+
     _head_start = category if category in POLES else None
     if _head_start:
         try:
@@ -6473,10 +6546,10 @@ def route_chat_message(
             )
             if _head_start:  # //// Neoffice — #3574: no task will take the launched worker: thrown away now ////
                 neoffice_worker_head_start.discard(_head_start)
-            return {
+            return _and_the_window({  # //// Neoffice — #3896 ////
                 "routed": True, "category": category, "ack": _fa_text,
                 "task_id": None, "fast": True, "ack_delivered": _fa_delivered,
-            }
+            })
     # //// END Neoffice ////
 
     # Create the task exactly as the kanban_create tool does (assignee + running →
@@ -6590,6 +6663,8 @@ def route_chat_message(
             if _letter_turn and category == "support":
                 _body = _LETTER_HINT + "\n\n" + _body
             # //// END Neoffice ////
+            if _window_both:  # //// Neoffice — #3896: the window's part is NORA's, beside the pole ////
+                _body = _WINDOW_BOTH_BODY + "\n\n" + _body
             # //// Neoffice — tell the specialist worker which language to answer in (the
             # user's). ALWAYS carry it, FRENCH INCLUDED: the worker SOUL only "leans" FR, and a
             # cold model drifts to English without an explicit per-task directive (observed
@@ -6714,7 +6789,8 @@ def route_chat_message(
         # If we cannot create/subscribe the task, DO NOT silently drop the message —
         # fall back to the agent path (which may still route it). Surface the failure.
         logger.exception("nora_chat_router: task creation failed (%s) → DIRECT fallback", exc)
-        return {"routed": False, "category": category, "ack": None, "task_id": None}
+        return {"routed": False, "category": category, "ack": None, "task_id": None,
+                **({"agent_hint": _WINDOW_HINT} if _window_both else {})}  # //// Neoffice — #3896: the whole turn to the window ////
 
     # //// Neoffice — see ANSWER_ACK_TEMPLATES: a new question to the desk that asked answers nothing, and is passed on.
     _answers = category == _asked and "?" not in (message or "") and not _NEW_REQUEST_RE.search(message or "")
@@ -6744,10 +6820,10 @@ def route_chat_message(
         "nora_chat_router: routed deterministically chat=%s → %s task=%s ack_delivered=%s",
         session_chat_id, category, task_id, ack_delivered,
     )
-    return {
+    return _and_the_window({  # //// Neoffice — #3896 ////
         "routed": True,
         "category": category,
         "ack": ack,
         "task_id": task_id,
         "ack_delivered": ack_delivered,
-    }
+    })  # //// Neoffice — #3896: the end of _and_the_window(…)
