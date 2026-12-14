@@ -372,8 +372,41 @@ def test_a_flow_turn_reaches_the_orchestrator_with_its_instruction_and_no_pole_t
 def test_the_instruction_names_the_tools_and_never_publishing(home):
     hint = router._FLOW_HINT
     assert "nora_flow_" in hint and "publish" in hint and "never" in hint.lower()
+    assert "Never publish: the person publishes from the editor" in hint, "the orchestrator does not publish either"
     assert hint.startswith("[Route:") and hint.endswith("]")
-    assert "kanban_create" in hint, "the orchestrator is told not to make a pole's task of it"
+
+
+def test_the_instruction_hands_the_draft_to_the_desk_that_owns_the_trigger_and_keeps_none(home):
+    # 14.12.2026, note 11 § 13: everything goes through NORA with her poles. The first version told the orchestrator to prepare the
+    # draft itself and to hand nothing to a pole: it worked without the pole's knowledge, which is the path beside the poles.
+    hint = router._FLOW_HINT
+    assert "kanban_create" in hint and "desk" in hint, "a business request like the others: handed to a desk"
+    assert "first act" in hint, "as the orchestrator's own rule says: the task before any word"
+    assert "do NOT hand it to a pole" not in hint and "yourself, now" not in hint
+    assert "do NOT prepare it yourself" in hint, "the desk prepares the draft with its own nora_flow_* tools"
+    assert "nora_schedule_task" in hint, "and it is not a recurring task"
+
+
+def test_the_instruction_names_no_desk_so_the_choice_is_made_by_the_model_not_by_the_code(home):
+    # Rule N1: which desk owns the document that triggers an automation is NORA's judgement, from the roster of her own
+    # instructions; the router writes no table from a kind of request to a pole.
+    hint = router._FLOW_HINT.lower()
+    for desk in ("compta", "ventes", "support", "rh", "analyse", "projet", "resto", "comptabilité", "accounting", "sales", "hr"):
+        assert f" {desk} " not in f" {hint} " and f"={desk}" not in hint and f'"{desk}"' not in hint, desk
+
+
+def test_the_instruction_asks_for_what_is_known_of_the_person_to_travel_with_the_task(home):
+    # The orchestrator holds the person's memory; a desk's worker is another process. The task carries what touches the automation.
+    hint = router._FLOW_HINT
+    assert "what you know of this person" in hint and "word for word" in hint
+    assert "as a DRAFT" in hint, "the task says what to prepare: a draft, never a published flow"
+    assert "does not have your memory" in hint, "the desk's worker has no memory of the person: the task carries it"
+
+
+def test_the_instruction_leaves_the_continuations_to_the_rules_they_already_have(home):
+    # A reply to a desk's open question goes back to that desk (the orchestrator's rule); a bare « publish it » is answered in words.
+    hint = router._FLOW_HINT
+    assert "open question" in hint and "publish" in hint and "in words" in hint
 
 
 def test_key_off_the_same_turn_goes_where_it_went_before_with_no_instruction(home, monkeypatch):

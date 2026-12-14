@@ -4541,12 +4541,20 @@ _FLOW_GATE_SYSTEM_KEPT = _FLOW_GATE_QUESTION + _FLOW_GATE_CONTINUATION + _FLOW_G
 _FLOW_GATE_TIMEOUT = 5.0  # seconds: a gate that hangs must not double the wait of a turn
 _FLOW_THREAD_SECONDS = 30 * 60
 _FLOW_THREADS: dict = {}  # conversation id -> when the gate last said « oui » (time.monotonic()); in memory, like _LAST_ROUTE
+# //// Neoffice — 14.12.2026, note 11 § 13 of the vault: the orchestrator hands the draft to the desk of the document that triggers the
+# //// automation, as it hands any business request (kanban_create, its first act); the desk holds the four flow tools, its own tools
+# //// to read the facts and its own skills. The first version told it to prepare the draft itself and to hand nothing to a pole: it
+# //// worked without the poles' knowledge, a path beside them. Which desk is the orchestrator's judgement: nothing is named here.
 _FLOW_HINT = (
     "[Route: the person asks to prepare an AUTOMATION (something Neoffice does by itself when an event happens, or in several "
-    "chained steps), or goes on with one already in preparation in this conversation. Handle it yourself, now, with your "
-    "nora_flow_* tools; do NOT hand it to a pole and do NOT call kanban_create or nora_schedule_task. If a tool says automations "
-    "are not available on this site, say so plainly in their language: never answer that a draft exists when no tool wrote one. "
-    "Never publish: the person publishes from the editor.]"
+    "chained steps), or goes on with one already in preparation in this conversation. It is a business request like the others: "
+    "your first act is kanban_create, to the desk of the document that triggers the automation, quoting the request word for word, "
+    "saying it is an automation to prepare as a DRAFT, and adding what you know of this person that touches it (their mailbox, "
+    "their usual recipients, what they asked before: the desk does not have your memory). "
+    "The desk prepares the draft with its own nora_flow_* tools and its own skills: do NOT prepare it yourself and do NOT call "
+    "nora_schedule_task. A message that answers a desk's open question goes back to that desk as usual; one that only asks to "
+    "publish is answered by you in words. If the desk says automations are not available on this site, say so plainly in their "
+    "language: never answer that a draft exists when no tool wrote one. Never publish: the person publishes from the editor.]"
 )
 
 
