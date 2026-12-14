@@ -2688,6 +2688,28 @@ _ONE_OFF_REMINDER_HINT = (
     "conversation_id as given); do NOT call kanban_create. Then say its at_spelled back. If the "
     "call fails, say so: never answer that it is noted when nothing was written.]"
 )
+# //// Neoffice — 14.12.2026, note 13 of the vault: scheduled tasks and one-off reminders read by Nora, not by Neoffice's code. Each is
+# //// written to a specialist's config.yaml by the sync from its own site key (nora_tasks_by_agent, nora_reminders_by_agent), off by
+# //// default: off, the router calls Neoffice as before, to the byte. On, the router still says WHOSE the turn is (the classifier's
+# //// « recurrent », the reminder's rule), and Nora reads the schedule or the moment herself. The instruction names every cadence the
+# //// scheduler runs, because Nora's SOUL and the tool's description name four of them.
+_ROUTER_TASKS_BY_AGENT_FLAG = "router_tasks_by_agent"
+_ROUTER_REMINDERS_BY_AGENT_FLAG = "router_reminders_by_agent"
+_SCHEDULED_TASK_BY_AGENT_HINT = (
+    "[Route: the person asks for something NORA does again and again at fixed times. Call nora_schedule_task yourself, "
+    "as your first act: do NOT call kanban_create and do NOT run the task now. days is one of: hourly (time_hh_mm "
+    "00:00), daily, weekdays, weekly_monday, monthly_first, monthly_last, day codes such as mon,wed,fri (one day: fri), "
+    "or biweekly_fri (every other week on that day). time_hh_mm is the time they gave, 08:00 when they gave none (say "
+    "so). instruction is what to do, in their words, without the words that say when. notify false: your answer is the "
+    "confirmation. Pass user and conversation_id as the message gives them. Then say what the tool returned: a card "
+    "waits for their click, or the task is created. Never say it is scheduled when the tool did not say so. A cadence "
+    "outside this list (every N days, several times a day, another day of the month) cannot run: say so, name what "
+    "can, and ask.]"
+)
+_REMINDER_BY_AGENT_HINT = (
+    _ONE_OFF_REMINDER_HINT + " [If the person gave no moment, ask when and create nothing: never choose one.]"
+)
+# //// END Neoffice ////
 # //// END Neoffice ////
 
 
@@ -4643,7 +4665,9 @@ def _router_flag(flag: str) -> bool:
                 if isinstance(section, dict):
                     flags = {name: section.get(name) is True for name in (_ROUTER_RULES_FLAG, _ROUTER_THINK_FLAG, _ROUTER_WINDOW_QUESTION_FLAG,
                                                                          _ROUTER_WINDOW_BOTH_FLAG,
-                                                                         _ROUTER_FLOW_FLAG)}  # //// Neoffice — #3783, #3896, the flow gate
+                                                                         _ROUTER_FLOW_FLAG,
+                                                                         _ROUTER_TASKS_BY_AGENT_FLAG,  # //// Neoffice — 14.12: tasks read by Nora
+                                                                         _ROUTER_REMINDERS_BY_AGENT_FLAG)}  # //// Neoffice — #3783, #3896, the flow gate
             except Exception:  # unreadable: off for this file
                 flags = {}
             seen = (stamp, flags)
@@ -5319,7 +5343,7 @@ def flush_whatsapp_sends(timeout: float = 20.0) -> bool:
 
 
 def _route_recurrent(
-    message: str, chat_user: Optional[str], deliver_extra: Optional[dict]
+    message: str, chat_user: Optional[str], deliver_extra: Optional[dict], by_agent: bool = False
 ) -> dict:
     """RECURRENT class: a recurring request ("relève mes mails tous les matins"). We create
     the scheduled task IN CODE via the nora ``task_router.route_recurrent`` endpoint — it
@@ -5341,7 +5365,10 @@ def _route_recurrent(
     import urllib.request
 
     url = cb.replace(_DELIVER, _ROUTE)
-    body = _json.dumps({"user": user, "message": message, "conversation_id": cid}).encode()
+    payload = {"user": user, "message": message, "conversation_id": cid}
+    if by_agent:  # //// Neoffice — key nora_tasks_by_agent: Neoffice keeps the mailbox's secretary only, see route_recurrent
+        payload["by_agent"] = 1
+    body = _json.dumps(payload).encode()
     req = urllib.request.Request(
         url, data=body, method="POST",
         headers={"X-Hermes-Token": token, "Content-Type": "application/json"},
@@ -6531,6 +6558,12 @@ def route_chat_message(
                     "agent_hint": _NOTE_HINT}
         # //// END Neoffice ////
         # //// Neoffice — the reminder NORA asked the moment of, see _needs_reminder_moment (09.10)
+        # //// Neoffice — key nora_reminders_by_agent: the one-off reminder is Nora's, Neoffice's code neither reads it nor asks when
+        if (_reminder_completed or _reminder_ask or _one_off_reminder) and _router_flag(_ROUTER_REMINDERS_BY_AGENT_FLAG):
+            asked = f" [The reminder asked: « {_reminder_completed} ».]" if _reminder_completed else ""
+            return {"routed": False, "category": "DIRECT", "ack": None, "task_id": None,
+                    "agent_hint": _REMINDER_BY_AGENT_HINT + asked}
+        # //// END Neoffice ////
         if _reminder_completed:
             _rem = _route_reminder(_reminder_completed, chat_user, deliver_extra)
             if _rem.get("routed"):
@@ -6671,7 +6704,8 @@ def route_chat_message(
     # a scheduled task in code (deterministic, user-scoped) via the nora task_router and
     # deliver its ack. Falls back to the agent on any failure (zero regression).
     if category == "recurrent":
-        _rec = _route_recurrent(message, chat_user, deliver_extra)
+        by_agent = _router_flag(_ROUTER_TASKS_BY_AGENT_FLAG)  # //// Neoffice — key nora_tasks_by_agent
+        _rec = _route_recurrent(message, chat_user, deliver_extra, by_agent=by_agent)
         # //// Neoffice — a DECLINED recurrence is a ONE-SHOT request after all. The nora
         # task_router extracts schedules deterministically; when it finds none ("ok crée
         # un rappel" = a dunning, not a scheduled reminder) the old fallback dropped to
@@ -6693,6 +6727,12 @@ def route_chat_message(
             logger.info("nora_chat_router: a question about the scheduled tasks → orchestrator")
             return {"routed": False, "category": "DIRECT", "ack": None, "task_id": None,
                     "agent_hint": _SCHEDULED_TASKS_HINT}
+        # //// END Neoffice ////
+        # //// Neoffice — key nora_tasks_by_agent: every schedule Neoffice did not keep is Nora's, whatever words it holds, and no
+        # //// pole takes it back. « No reason » is a turn Neoffice never read: no desk to call back (WhatsApp) or no site.
+        if by_agent and _rec.get("reason") in (None, "agent"):
+            return {"routed": False, "category": "DIRECT", "ack": None, "task_id": None,
+                    "agent_hint": _SCHEDULED_TASK_BY_AGENT_HINT}
         # //// END Neoffice ////
         _prior_pole = (prior or {}).get("pole")
         _kw_pole = next((p for rx, p in _FAST_PATH_RULES if rx.search(message or "")), None)
