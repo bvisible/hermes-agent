@@ -4515,19 +4515,29 @@ _ROUTER_RULES = (
 # //// is not (a task that repeats at a fixed hour stays a scheduled task, the choice of 13.12.2026), are in the question; no word of
 # //// the request is read in code (rule N1). « oui » is the orchestrator's, with its instruction (_FLOW_HINT); « non », a failure, a
 # //// timeout or an answer that is neither is the router of before, to the byte. A conversation that prepares an automation is
-# //// remembered 30 minutes, so « Et publie-le. » or an address typed alone is judged as its continuation instead of as a new request.
+# //// remembered 30 minutes, so « Et publie-le. » or an address typed alone is judged as its continuation instead of as a new request:
+# //// the question about a continuation is asked only then (a first version asked it always, and 16 of 481 real requests, short
+# //// follow-ups and one-off actions, were sent to the orchestrator: the model cannot see the conversation).
 # //// Never for a turn from a window (its own question, #3783), a pole the page chose, a re-ask for a pole, or a caller that does not
 # //// pass flow_gate. Off: no call, no state, the router of before.
 _ROUTER_FLOW_FLAG = "router_flow"
-_FLOW_GATE_SYSTEM = (
-    "Tu aides le routeur de Neoffice. Réponds « oui » si la personne demande de PRÉPARER UNE AUTOMATISATION : quelque chose que "
-    "Neoffice fera de lui-même chaque fois qu'un événement arrive (un document créé, enregistré ou validé, une date dépassée, un "
-    "courrier reçu), ou en plusieurs étapes enchaînées, avec ou sans condition. Réponds aussi « oui » si le message poursuit une "
-    "automatisation déjà en préparation dans cette conversation : la compléter, la corriger, la vérifier, la publier, la mettre en "
-    "pause, ou répondre à une question à son sujet. Réponds « non » pour une tâche simple qui se répète à heure fixe (« chaque "
-    "matin à 8 h, envoie-moi… »), un rappel, une question, une liste, une lecture de chiffres, ou tout autre travail. "
-    "Tu réponds par UN SEUL mot : oui ou non. Aucune ponctuation, aucune explication."
+_FLOW_GATE_QUESTION = (
+    "Tu aides le routeur de Neoffice. Réponds « oui » si la personne demande une AUTOMATISATION : quelque chose que Neoffice fera "
+    "de lui-même, plus tard et chaque fois qu'un événement arrive (un document créé, enregistré ou validé, une date dépassée, un "
+    "courrier reçu), éventuellement en plusieurs étapes enchaînées ou sous condition. Réponds « non » pour tout ce qui est à faire "
+    "maintenant, une seule fois (valider, envoyer, importer, préparer, corriger ou supprimer un document, même en plusieurs "
+    "étapes), pour une tâche simple qui se répète à heure fixe (« chaque matin à 8 h, envoie-moi… »), un rappel, une question, une "
+    "liste, une lecture de chiffres, un message qui ne fait que compléter ou préciser une demande d'avant, ou tout autre travail. "
 )
+# Only where the code knows the conversation prepares an automation (_FLOW_THREADS): the model never sees the conversation, so a
+# clause that always said « or a continuation » made it answer « oui » to any short follow-up (16 of 481 real requests, 14.12.2026).
+_FLOW_GATE_CONTINUATION = (
+    "Cette conversation prépare déjà une automatisation avec Nora : un message qui la poursuit (la compléter, la corriger, la "
+    "vérifier, la publier, la mettre en pause, ou répondre à une question à son sujet) est aussi un « oui », même court. "
+)
+_FLOW_GATE_ANSWER = "Tu réponds par UN SEUL mot : oui ou non. Aucune ponctuation, aucune explication."
+_FLOW_GATE_SYSTEM = _FLOW_GATE_QUESTION + _FLOW_GATE_ANSWER
+_FLOW_GATE_SYSTEM_KEPT = _FLOW_GATE_QUESTION + _FLOW_GATE_CONTINUATION + _FLOW_GATE_ANSWER
 _FLOW_GATE_TIMEOUT = 5.0  # seconds: a gate that hangs must not double the wait of a turn
 _FLOW_THREAD_SECONDS = 30 * 60
 _FLOW_THREADS: dict = {}  # conversation id -> when the gate last said « oui » (time.monotonic()); in memory, like _LAST_ROUTE
@@ -4569,7 +4579,11 @@ def _flow_gate(msg: str, *, call_llm_fn: Callable[..., Any], main_runtime: Optio
     try:
         resp = call_llm_fn(
             task="nora_chat_routing",
-            messages=[{"role": "system", "content": _FLOW_GATE_SYSTEM}, {"role": "user", "content": content}],
+            # //// Neoffice — the paragraph about a continuation only for a conversation the gate already said « oui » to (see _FLOW_GATE_CONTINUATION)
+            messages=[
+                {"role": "system", "content": _FLOW_GATE_SYSTEM_KEPT if kept else _FLOW_GATE_SYSTEM},
+                {"role": "user", "content": content},
+            ],
             max_tokens=8,
             temperature=0.0,
             timeout=min(timeout, _FLOW_GATE_TIMEOUT),

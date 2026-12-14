@@ -26,6 +26,8 @@ FIXED_HOUR = "Chaque matin à 8 h, envoie-moi la liste de mes factures impayées
 STOCK = "Combien de filtres reste-t-il en stock ?"
 FOLLOW_UP = "Et publie-le."
 TABLE = (FLOW, FLOW_LETTER, FLOW_QUOTE, FIXED_HOUR, STOCK, FOLLOW_UP, "Bonjour")
+GATE_OPENING = "Tu aides le routeur de Neoffice. Réponds « oui » si la personne"  # the plain question and the one of a kept conversation
+CONTINUATION = "Cette conversation prépare déjà une automatisation"  # in the question only where the code knows one is in preparation
 
 
 @pytest.fixture
@@ -50,7 +52,7 @@ def model(gate, classifier="ventes"):
     calls = []
 
     def call(**kwargs):
-        asked = kwargs["messages"][0]["content"] == router._FLOW_GATE_SYSTEM
+        asked = kwargs["messages"][0]["content"].startswith(GATE_OPENING)
         calls.append(("gate" if asked else "classifier", kwargs))
         answer = gate if asked else classifier
         if isinstance(answer, Exception):
@@ -199,7 +201,7 @@ def test_oui_keeps_the_conversation_and_its_next_question_says_so(home):
     (asked,) = of(calls, "gate")
     line, rest = asked["messages"][1]["content"].split("\n", 1)
     assert rest == FOLLOW_UP and "automatisation" in line and line.startswith("[") and line.endswith("]")
-    assert asked["messages"][0]["content"] == router._FLOW_GATE_SYSTEM
+    assert asked["messages"][0]["content"] == router._FLOW_GATE_SYSTEM_KEPT
 
 
 def test_another_conversation_has_no_line_and_a_first_turn_has_none(home):
@@ -230,6 +232,41 @@ def test_non_ends_the_conversation_the_person_moved_on(home):
     assert "conv-a" not in router._FLOW_THREADS
     (asked,) = of(gated(FOLLOW_UP, "non", conversation_id="conv-a")[1], "gate")
     assert asked["messages"][1]["content"] == FOLLOW_UP
+
+
+def test_the_continuation_is_asked_only_where_the_code_knows_a_conversation_prepares_an_automation(home):
+    """The model sees the message, never the conversation. A short message with no subject (« Seulement celles de plus de 500 francs. »,
+    « Valide-le. ») is no automation by itself: told of a possible continuation always, it said « oui » to 16 of 481 real requests
+    (14.12.2026), all follow-ups or one-off actions. The code knows the fact (_FLOW_THREADS); the question carries it only then."""
+    key_on(home)
+    (asked,) = of(gated(FOLLOW_UP, "non", conversation_id="conv-new")[1], "gate")
+    plain = asked["messages"][0]["content"]
+    assert plain == router._FLOW_GATE_SYSTEM
+    assert CONTINUATION not in plain and "poursuit" not in plain and "déjà en préparation" not in plain
+    gated(FLOW, "oui", conversation_id="conv-a")
+    (asked,) = of(gated(FOLLOW_UP, "non", conversation_id="conv-a")[1], "gate")
+    kept = asked["messages"][0]["content"]
+    assert kept == router._FLOW_GATE_SYSTEM_KEPT and CONTINUATION in kept
+    assert kept.startswith(GATE_OPENING) and kept.endswith(plain[-60:]), "the same question, with the same one-word answer"
+
+
+def test_a_conversation_kept_too_long_or_that_moved_on_is_asked_the_plain_question_again(home):
+    key_on(home)
+    gated(FLOW, "oui", conversation_id="conv-a")
+    router._FLOW_THREADS["conv-a"] -= 31 * 60
+    (asked,) = of(gated(FOLLOW_UP, "non", conversation_id="conv-a")[1], "gate")
+    assert asked["messages"][0]["content"] == router._FLOW_GATE_SYSTEM
+    gated(FLOW, "oui", conversation_id="conv-b")
+    gated(STOCK, "non", conversation_id="conv-b")
+    (asked,) = of(gated(FOLLOW_UP, "non", conversation_id="conv-b")[1], "gate")
+    assert asked["messages"][0]["content"] == router._FLOW_GATE_SYSTEM
+
+
+def test_the_question_says_an_automation_is_for_later_each_time_and_one_off_work_is_a_non(home):
+    """Rule N1: the model decides; the question says what tells the two apart. « Valide, puis envoie » is chained steps done now, once."""
+    system = router._FLOW_GATE_SYSTEM
+    for part in ("plus tard", "chaque fois", "maintenant", "une seule fois", "heure fixe"):
+        assert part in system, part
 
 
 def test_a_failed_gate_keeps_the_conversation_as_it_was(home):
