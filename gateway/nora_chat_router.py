@@ -4506,6 +4506,92 @@ _ROUTER_RULES = (
         "after",
     ),
 )
+# //// Neoffice — Quest automations, lot 3 (14.12.2026): a request to prepare an automation stays at the orchestrator, the only one
+# //// that holds the four flow tools (nora_flow_catalog, nora_flow_create_draft, nora_flow_check, nora_flow_list; site key
+# //// nora_flow_authoring). 14 real chat requests played on osiris with the key on: none called a flow tool; the keyword rules above
+# //// sent « à chaque nouvelle commande… », « quand un courrier arrive… », « quand un devis est enregistré… » to Support, Ventes or
+# //// Comptabilité before any model could choose. Where `neoffice: {router_flow: true}` is written (by the sync, from that same site
+# //// key), an ordinary chat turn is first put to the model as a closed question, « oui » or « non »: what an automation is, and what
+# //// is not (a task that repeats at a fixed hour stays a scheduled task, the choice of 13.12.2026), are in the question; no word of
+# //// the request is read in code (rule N1). « oui » is the orchestrator's, with its instruction (_FLOW_HINT); « non », a failure, a
+# //// timeout or an answer that is neither is the router of before, to the byte. A conversation that prepares an automation is
+# //// remembered 30 minutes, so « Et publie-le. » or an address typed alone is judged as its continuation instead of as a new request.
+# //// Never for a turn from a window (its own question, #3783), a pole the page chose, a re-ask for a pole, or a caller that does not
+# //// pass flow_gate. Off: no call, no state, the router of before.
+_ROUTER_FLOW_FLAG = "router_flow"
+_FLOW_GATE_SYSTEM = (
+    "Tu aides le routeur de Neoffice. Réponds « oui » si la personne demande de PRÉPARER UNE AUTOMATISATION : quelque chose que "
+    "Neoffice fera de lui-même chaque fois qu'un événement arrive (un document créé, enregistré ou validé, une date dépassée, un "
+    "courrier reçu), ou en plusieurs étapes enchaînées, avec ou sans condition. Réponds aussi « oui » si le message poursuit une "
+    "automatisation déjà en préparation dans cette conversation : la compléter, la corriger, la vérifier, la publier, la mettre en "
+    "pause, ou répondre à une question à son sujet. Réponds « non » pour une tâche simple qui se répète à heure fixe (« chaque "
+    "matin à 8 h, envoie-moi… »), un rappel, une question, une liste, une lecture de chiffres, ou tout autre travail. "
+    "Tu réponds par UN SEUL mot : oui ou non. Aucune ponctuation, aucune explication."
+)
+_FLOW_GATE_TIMEOUT = 5.0  # seconds: a gate that hangs must not double the wait of a turn
+_FLOW_THREAD_SECONDS = 30 * 60
+_FLOW_THREADS: dict = {}  # conversation id -> when the gate last said « oui » (time.monotonic()); in memory, like _LAST_ROUTE
+_FLOW_HINT = (
+    "[Route: the person asks to prepare an AUTOMATION (something Neoffice does by itself when an event happens, or in several "
+    "chained steps), or goes on with one already in preparation in this conversation. Handle it yourself, now, with your "
+    "nora_flow_* tools; do NOT hand it to a pole and do NOT call kanban_create or nora_schedule_task. If a tool says automations "
+    "are not available on this site, say so plainly in their language: never answer that a draft exists when no tool wrote one. "
+    "Never publish: the person publishes from the editor.]"
+)
+
+
+# //// Neoffice — « DIRECT », when the gate's own word was « oui »: the orchestrator's turn, with _FLOW_HINT (see _ROUTER_FLOW_FLAG above).
+# //// A plain « DIRECT » to everything that compares; only route_chat_message reads the difference, to keep the turn from the
+# //// rules that move a DIRECT turn to a pole (a job page, a request for help, where to find, a bare name) and from the small talk.
+class _FlowTurn(str):
+    pass
+
+
+def _flow_gate(msg: str, *, call_llm_fn: Callable[..., Any], main_runtime: Optional[dict], timeout: float,
+               conversation_id: Optional[str]) -> bool:
+    """True when the closed question says « oui » to ``msg``; False for « non », for anything else and for a failure (never raises).
+
+    « oui » remembers the conversation, « non » forgets it (the person moved on), a failure leaves it as it was. A conversation
+    remembered less than 30 minutes ago puts a line before the message: the model then judges the message as a possible continuation.
+    """
+    import time as _time_flow
+
+    now = _time_flow.monotonic()
+    kept = False
+    if conversation_id:
+        stamp = _FLOW_THREADS.get(conversation_id)
+        kept = stamp is not None and now - stamp < _FLOW_THREAD_SECONDS
+        if stamp is not None and not kept:
+            _FLOW_THREADS.pop(conversation_id, None)
+    content = msg[:2000]
+    if kept:
+        content = f"[Cette conversation prépare déjà une automatisation avec Nora : ce message peut en être la suite.]\n{content}"
+    try:
+        resp = call_llm_fn(
+            task="nora_chat_routing",
+            messages=[{"role": "system", "content": _FLOW_GATE_SYSTEM}, {"role": "user", "content": content}],
+            max_tokens=8,
+            temperature=0.0,
+            timeout=min(timeout, _FLOW_GATE_TIMEOUT),
+            main_runtime=main_runtime,
+        )
+        verdict = _window_question_verdict(resp.choices[0].message.content or "")
+    except Exception as exc:  # noqa: BLE001 — degrade to the router of before, never raise
+        logger.warning("nora_chat_router: flow gate failed, the router of before: %s", exc)
+        return False
+    if verdict is None:
+        logger.warning("nora_chat_router: flow gate unreadable, the router of before")
+        return False
+    if conversation_id:
+        if verdict:
+            if len(_FLOW_THREADS) > _LAST_ROUTE_MAX:
+                _FLOW_THREADS.clear()
+            _FLOW_THREADS[conversation_id] = now
+        else:
+            _FLOW_THREADS.pop(conversation_id, None)
+    logger.info("nora_chat_router: flow gate → %s%s", "oui" if verdict else "non", " (a conversation already preparing one)" if kept else "")
+    return verdict
+# //// END Neoffice ////
 _router_flags_seen: dict = {}  # config.yaml path -> ((mtime_ns, size), {flag: on})
 
 
@@ -4534,7 +4620,8 @@ def _router_flag(flag: str) -> bool:
                 section = config.get("neoffice") if isinstance(config, dict) else None
                 if isinstance(section, dict):
                     flags = {name: section.get(name) is True for name in (_ROUTER_RULES_FLAG, _ROUTER_THINK_FLAG, _ROUTER_WINDOW_QUESTION_FLAG,
-                                                                         _ROUTER_WINDOW_BOTH_FLAG)}  # //// Neoffice — #3783, #3896
+                                                                         _ROUTER_WINDOW_BOTH_FLAG,
+                                                                         _ROUTER_FLOW_FLAG)}  # //// Neoffice — #3783, #3896, the flow gate
             except Exception:  # unreadable: off for this file
                 flags = {}
             seen = (stamp, flags)
@@ -4705,6 +4792,8 @@ def classify(
     window: Optional[str] = None,  # //// Neoffice — the cleaned title of the window the turn comes from, '' for none; see _window_choice_line
     window_line: bool = False,  # //// Neoffice — nora's `line_key` on that turn (#3601): the choice line v2, see _window_line_of
     window_fallback: bool = False,  # //// Neoffice — #3783: a window turn the question sent here; a failure falls to DIRECT
+    flow_gate: bool = False,  # //// Neoffice — Quest automations, lot 3: an ordinary chat turn asks the flow gate, see _ROUTER_FLOW_FLAG
+    conversation_id: Optional[str] = None,  # //// Neoffice — the conversation the flow gate remembers, see _flow_gate
 ) -> str:
     """Return a pole in :data:`POLES`, or ``"DIRECT"``.
 
@@ -4720,6 +4809,12 @@ def classify(
     msg = (message or "").strip()
     if not msg:
         return "DIRECT"
+    # //// Neoffice — a request to prepare an automation is the orchestrator's, before the rules and the classifier: see _ROUTER_FLOW_FLAG
+    if flow_gate and window is None and not exclude_direct and hint not in POLES and _router_flag(_ROUTER_FLOW_FLAG):
+        if _flow_gate(msg, call_llm_fn=call_llm_fn, main_runtime=main_runtime, timeout=timeout, conversation_id=conversation_id):
+            logger.info("nora_chat_router: flow gate → the orchestrator's (no pole, no rule, no classifier)")
+            return _FlowTurn("DIRECT")
+    # //// END Neoffice ////
     # Latency: obvious messages skip the ~1s LLM call → the ack lands instantly.
     # //// Neoffice — asked again for a pole: the rules and the page already answered (exclude_direct)
     # //// Neoffice — nor for a turn from a window: the model reads the window sentence (see _window_choice_line)
@@ -6159,6 +6254,7 @@ def route_chat_message(
         and not _canned_text and not _one_off_reminder and not _deck_turn and not _sheet_turn and not _letter_turn
     )
     _window_chosen = False  # //// Neoffice — set below when the model answers « fenetre » for a turn from a window (#3430, 28.11)
+    _flow_turn = False  # //// Neoffice — set below when the flow gate says « oui » for an ordinary turn, see _ROUTER_FLOW_FLAG
     _window_both = False  # //// Neoffice — set below for a turn asking for two things, one of them a pole's (#3896)
     _window_part = ""  # //// Neoffice — #3896: the pole's work alone, rewritten by the model; its task is made of it
     # //// END Neoffice ////
@@ -6262,7 +6358,15 @@ def route_chat_message(
             hint=(page_context or {}).get("pole_hint") if isinstance(page_context, dict) else None,  # //// Neoffice — see classify ////
             page_doctype=((page_context or {}).get("doctype") if isinstance(page_context, dict)  # //// Neoffice
                           and (page_context or {}).get("name") else None),
+            flow_gate=True,  # //// Neoffice — Quest automations, lot 3: only this call, the ordinary turn, asks the gate
+            conversation_id=conversation_id,
         )
+        # //// Neoffice — the gate said « oui »: the orchestrator's turn, see _ROUTER_FLOW_FLAG. The fast answer asked beside is
+        # //// dropped (its text would be delivered to nobody), and the rules below that move a DIRECT turn to a pole do not apply.
+        if isinstance(category, _FlowTurn):
+            _flow_turn = True
+            _fa_future = None
+        # //// END Neoffice ////
     # //// Neoffice — on a job page, a business request is the job's (05.09). « Ajoute 2
     # heures de pose sur ce chantier » classified as RH (« heures ») and the RH worker,
     # which has no job tools, edited ANOTHER project's line with generic tools. The
@@ -6289,6 +6393,7 @@ def route_chat_message(
         and not _deck_turn  # //// Neoffice — nor a presentation to make (22.10)
         and not _sheet_turn  # //// Neoffice — nor a workbook to make (23.10)
         and _page_project(page_context)
+        and not _flow_turn  # //// Neoffice — an automation request on a job page is still the orchestrator's (see _ROUTER_FLOW_FLAG)
         and not _DIRECT_RE.match((message or "").strip())
         and not _CAPABILITY_RE.match((message or "").strip())
     ):
@@ -6312,6 +6417,7 @@ def route_chat_message(
         # //// was sent to support (3 turns of 3 on osiris, 28.11, #3430) though the model had answered « fenetre ». A how-to the
         # //// model did not choose the window for (« Comment je crée un client ? »: a pole, « direct », a failure) goes to support as before.
         and not _window_chosen
+        and not _flow_turn  # //// Neoffice — nor an automation the gate sent to the orchestrator (see _ROUTER_FLOW_FLAG)
     ):
         logger.info("nora_chat_router: DIRECT → support (a request for help, read by nora)")
         category = "support"
@@ -6325,6 +6431,7 @@ def route_chat_message(
     # //// pole of the subject; support, which owns help with using Neoffice, when it still cannot.
     if (
         category == "DIRECT"
+        and not _flow_turn  # //// Neoffice — nor an automation the gate sent to the orchestrator (see _ROUTER_FLOW_FLAG)
         and _WHERE_TO_FIND_RE.search(message or "")
         and not (_canned_text or _note_request or _space_turn or _owned_turn or _editor_turn or _deck_turn
                  or _sheet_turn or _mailbox_turn)  # //// Neoffice — #1573, 22.10, 23.10, #2743 (« où je retrouve le mail de … »)
@@ -6343,6 +6450,7 @@ def route_chat_message(
     # //// Neoffice — a name typed alone is never DIRECT (09.10), see _is_bare_name.
     if (
         category == "DIRECT"
+        and not _flow_turn  # //// Neoffice — nor an automation the gate sent to the orchestrator (see _ROUTER_FLOW_FLAG)
         and _is_bare_name(message)
         and not (_canned_text or _note_request or _space_turn or _owned_turn or _editor_turn or _deck_turn
                  or _sheet_turn or _mailbox_turn or _window_turn)  # //// Neoffice — #1573, 22.10, 23.10, #2743 (a sender's name), #3430 (a value to fill)
@@ -6485,7 +6593,7 @@ def route_chat_message(
         _is_capability = bool(_CAPABILITY_RE.match(message or ""))
         # //// Neoffice — nor the document in front of the person (#1573): « que peux-tu faire ici ? » asked
         # //// from an editor is about the document tools, which only the orchestrator holds.
-        if not _owned_turn and not _editor_turn and not _deck_turn and not _sheet_turn and not _mailbox_turn and (_is_capability or (  # //// Neoffice — a task turn is acted on (09.10), a deck (22.10) or a workbook (23.10) made, the mailbox read (#2743)
+        if not _owned_turn and not _editor_turn and not _deck_turn and not _sheet_turn and not _mailbox_turn and not _flow_turn and (_is_capability or (  # //// Neoffice — a task turn is acted on (09.10), a deck (22.10) or a workbook (23.10) made, the mailbox read (#2743)
             len(message or "") <= 80
             and _SMALLTALK_RE.search(message or "")
             and not _BUSINESS_RE.search(message or "")
@@ -6532,6 +6640,7 @@ def route_chat_message(
                                      _LETTER_HINT if _letter_turn else None,  # //// Neoffice — a letter (21.10)
                                      _deck_hint,  # //// Neoffice — a presentation (22.10), a report (05.11)
                                      _sheet_hint,  # //// Neoffice — a workbook, or whether one can be made (23.10)
+                                     _FLOW_HINT if _flow_turn else None,  # //// Neoffice — Quest automations, lot 3, see _ROUTER_FLOW_FLAG
                                      _SCHEDULED_TASKS_HINT if _tasks_turn else None) if h]  # //// Neoffice — 09.10
         return {"routed": False, "category": "DIRECT", "ack": None, "task_id": None,
                 "agent_hint": "\n".join(_direct_hints) or None}  # //// Neoffice — #1065
