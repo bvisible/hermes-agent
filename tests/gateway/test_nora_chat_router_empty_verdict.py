@@ -15,7 +15,7 @@ def _reply(text):
 
 
 def test_an_empty_verdict_is_asked_again_with_the_list_of_answers(monkeypatch):
-    monkeypatch.setattr(R, "_fast_path", lambda msg, prior: None)
+    monkeypatch.setattr(R, "_fast_path", lambda msg, prior, memory_gate=None: None)
     asked = []
 
     def call_llm(**kw):
@@ -30,7 +30,7 @@ def test_an_empty_verdict_is_asked_again_with_the_list_of_answers(monkeypatch):
 
 
 def test_a_verdict_given_at_once_is_asked_once(monkeypatch):
-    monkeypatch.setattr(R, "_fast_path", lambda msg, prior: None)
+    monkeypatch.setattr(R, "_fast_path", lambda msg, prior, memory_gate=None: None)
     asked = []
 
     def call_llm(**kw):
@@ -42,6 +42,6 @@ def test_a_verdict_given_at_once_is_asked_once(monkeypatch):
 
 
 def test_twice_empty_is_still_a_failure(monkeypatch):
-    monkeypatch.setattr(R, "_fast_path", lambda msg, prior: None)
+    monkeypatch.setattr(R, "_fast_path", lambda msg, prior, memory_gate=None: None)
     assert R.classify("Qui est la personne de contact chez ce client ?", call_llm_fn=lambda **kw: _reply(""),
                       main_runtime=None) == "DIRECT"

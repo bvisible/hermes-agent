@@ -52,22 +52,27 @@ def model_that_says(*replies):
 SENTENCE = "Combien de notes de crédit avons-nous émises en février ?"  # invented; the fast path does not take it
 
 
+def law(text=None):
+    """The prompt of a turn without a window when the keys are off: the law of work (15.12.2026, _ROUTER_LAW_RULES) has no key."""
+    return router._with_router_law(router._CLASSIFIER_SYSTEM if text is None else text)
+
+
 def test_every_anchor_is_in_the_prompt_once():
     for anchor, added, where in router._ROUTER_RULES:
         assert router._CLASSIFIER_SYSTEM.count(anchor) == 1, anchor
         assert where in ("after", "before") and added.strip()
 
 
-def test_keys_off_the_prompt_and_the_call_of_before(home):
+def test_keys_off_the_prompt_and_the_call_carry_the_law_only(home):
     profile(home, "compta", "neoffice:\n  session_read_memo: true\n")
-    assert router._classifier_system() == router._CLASSIFIER_SYSTEM
+    assert router._classifier_system() == law()
     model, calls = model_that_says("compta")
     assert router.classify(SENTENCE, call_llm_fn=model, main_runtime=None) == "compta"
     assert calls == [
         {
             "task": "nora_chat_routing",
             "messages": [
-                {"role": "system", "content": router._CLASSIFIER_SYSTEM},
+                {"role": "system", "content": law()},
                 {"role": "user", "content": SENTENCE},
             ],
             "max_tokens": 8,
@@ -81,13 +86,13 @@ def test_keys_off_the_prompt_and_the_call_of_before(home):
 def test_no_profiles_an_unreadable_one_or_no_home_is_off(home, monkeypatch):
     assert router._router_flag(router._ROUTER_RULES_FLAG) is False
     profile(home, "ventes", "neoffice: [router_rules\n")  # not YAML
-    assert router._classifier_system() == router._CLASSIFIER_SYSTEM
+    assert router._classifier_system() == law()
     monkeypatch.setattr(
         "hermes_constants.get_hermes_home",
         lambda: (_ for _ in ()).throw(RuntimeError("no home")),
     )
     assert router._router_flag(router._ROUTER_RULES_FLAG) is False
-    assert router._classifier_system() == router._CLASSIFIER_SYSTEM
+    assert router._classifier_system() == law()
 
 
 @pytest.mark.parametrize(
@@ -104,12 +109,12 @@ def test_only_the_boolean_true_switches_it_on(home, value):
 def test_rules_on_add_their_lines_and_take_nothing_away(home):
     profile(home, "rh", "neoffice:\n  router_rules: true\n")
     said = router._classifier_system()
-    assert said != router._CLASSIFIER_SYSTEM
+    assert said != law()
     back = said
     for anchor, added, where in router._ROUTER_RULES:
         assert said.count(anchor + added if where == "after" else added + anchor) == 1
         back = back.replace(added, "", 1)
-    assert back == router._CLASSIFIER_SYSTEM, "the rules are all that was added"
+    assert back == law(), "the rules are all that was added to the prompt of the law"
 
 
 def test_rules_and_the_room_charge_together(home):
@@ -139,10 +144,10 @@ def test_a_rule_whose_anchor_is_gone_is_left_out_alone(home, monkeypatch):
 
 def test_the_memo_follows_the_file(home):
     path = profile(home, "support", "neoffice:\n  router_rules: true\n")
-    assert router._classifier_system() != router._CLASSIFIER_SYSTEM
+    assert router._classifier_system() != law()
     path.write_text("neoffice:\n  router_rules: false\n", encoding="utf-8")
     os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 5_000_000))
-    assert router._classifier_system() == router._CLASSIFIER_SYSTEM, (
+    assert router._classifier_system() == law(), (
         "switched off at a sync: the rules go"
     )
 
@@ -151,9 +156,7 @@ def test_classify_sends_the_rules_to_the_model(home):
     profile(home, "projet", "neoffice:\n  router_rules: true\n")
     model, calls = model_that_says("compta")
     assert router.classify(SENTENCE, call_llm_fn=model, main_runtime=None) == "compta"
-    assert calls[0]["messages"][0]["content"] == router._with_router_rules(
-        router._CLASSIFIER_SYSTEM
-    )
+    assert calls[0]["messages"][0]["content"] == router._with_router_rules(law())
     assert calls[0]["max_tokens"] == 8 and "reasoning_config" not in calls[0]
 
 
@@ -176,9 +179,7 @@ def test_a_turn_from_a_window_gets_the_prompt_of_before_the_rules(home):
     )
     assert calls[0]["messages"][0]["content"] == router._CLASSIFIER_SYSTEM
     assert router.classify(SENTENCE, call_llm_fn=model, main_runtime=None) == "compta"
-    assert calls[1]["messages"][0]["content"] == router._with_router_rules(
-        router._CLASSIFIER_SYSTEM
-    )
+    assert calls[1]["messages"][0]["content"] == router._with_router_rules(law())
 
 
 def test_the_one_word_sentence_is_in_the_prompt_once():
@@ -192,7 +193,7 @@ def test_think_on_asks_the_written_lead_and_room_for_it(home):
     model, calls = model_that_says("compter des notes de crédit => compta")
     assert router.classify(SENTENCE, call_llm_fn=model, main_runtime=None) == "compta"
     said = calls[0]["messages"][0]["content"]
-    assert said == router._with_router_lead(router._CLASSIFIER_SYSTEM), "the lead does not bring the rules"
+    assert said == router._with_router_lead(law()), "the lead does not bring the rules"
     assert router._ROUTER_LEAD[0][0] not in said and router._ROUTER_LEAD[0][1] in said
     assert said.endswith(router._ROUTER_LEAD_END)
     assert calls[0]["max_tokens"] == router._ROUTER_LEAD_MAX_TOKENS
@@ -204,9 +205,7 @@ def test_think_and_rules_on_together(home):
     profile(home, "compta", "neoffice:\n  router_rules: true\n  router_think: true\n")
     model, calls = model_that_says("lire le solde d'un compte => compta")
     assert router.classify(SENTENCE, call_llm_fn=model, main_runtime=None) == "compta"
-    assert calls[0]["messages"][0]["content"] == router._with_router_lead(
-        router._with_router_rules(router._CLASSIFIER_SYSTEM)
-    )
+    assert calls[0]["messages"][0]["content"] == router._with_router_lead(router._with_router_rules(law()))
 
 
 def test_think_on_reads_the_word_after_the_last_arrow(home):
@@ -260,7 +259,7 @@ def test_a_lead_whose_sentence_is_gone_leaves_the_prompt_alone(home, monkeypatch
     profile(home, "compta", "neoffice:\n  router_think: true\n")
     changed = router._CLASSIFIER_SYSTEM.replace(router._ROUTER_LEAD[0][0], "(une ligne changée)")
     monkeypatch.setattr(router, "_CLASSIFIER_SYSTEM", changed)
-    assert router._classifier_system(lead=True) == changed
+    assert router._classifier_system(lead=True) == law(changed)
 
 
 def test_think_on_empty_twice_degrades_as_before(home):

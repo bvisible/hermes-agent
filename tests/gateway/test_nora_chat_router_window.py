@@ -339,13 +339,16 @@ def _asked(message, **kw):
 def test_without_a_window_the_prompt_is_the_one_of_before_byte_for_byte():
     message = "Combien de chaises en stock ?"
     answer, messages = _asked(message)
-    assert messages == [{"role": "system", "content": R._CLASSIFIER_SYSTEM}, {"role": "user", "content": message}]
+    assert messages == [
+        {"role": "system", "content": R._with_router_law(R._CLASSIFIER_SYSTEM)},
+        {"role": "user", "content": message},
+    ]
     answer, messages = _asked(message, prior={"msg": "Fais une facture", "pole": "compta"})
     assert messages[1]["content"] == (
         "[Contexte conversation — message précédent : « Fais une facture » → pôle « compta ». Si ce nouveau message est une "
         "suite/précision de ce qui précède, garde le pôle « compta ».]\n" + message
     )
-    assert messages[0]["content"] == R._CLASSIFIER_SYSTEM
+    assert messages[0]["content"] == R._with_router_law(R._CLASSIFIER_SYSTEM)
 
 
 def test_with_a_window_the_model_is_told_the_window_and_the_choice_and_the_system_prompt_is_unchanged():

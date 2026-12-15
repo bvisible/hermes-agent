@@ -3821,10 +3821,12 @@ def _sequence_pole(msg: str) -> Optional[str]:
 # //// END Neoffice ////
 
 
-def _fast_path(msg: str, prior: Optional[dict]) -> Optional[str]:
+def _fast_path(msg: str, prior: Optional[dict], memory_gate: Optional[Callable[[str], bool]] = None) -> Optional[str]:
     """Unambiguous keyword → pole/'DIRECT' without an LLM call; else None (→ LLM classify).
 
-    Never overrides the conversation-context (`prior`) or the 'recurrent' decision.
+    Never overrides the conversation-context (`prior`) or the 'recurrent' decision. ``memory_gate`` (15.12.2026, see _memory_gate): asked
+    only for a message the memory rule takes; True keeps the rule (DIRECT), False lets the rules after it read the message. None: the
+    rule of before (the callers that do not pass one).
     """
     # //// Neoffice — a GO-AHEAD turn must DETERMINISTICALLY stay on the prior pole.
     # After turn 1 routes to a pole, that worker often PREPARES something and asks for
@@ -3847,8 +3849,11 @@ def _fast_path(msg: str, prior: Optional[dict]) -> Optional[str]:
             logger.info("nora_chat_router: the person names a pole → %s (thread and rules skipped)", _pole)
             return _pole
     if _MEMORY_RE.search(msg) and not _RECUR_RE.search(msg):
-        logger.info("nora_chat_router: the memory of the conversation → DIRECT (only Nora holds mem0)")
-        return "DIRECT"
+        # //// Neoffice — 15.12.2026: a word of this rule only suggests the memory; see _memory_gate. « non »: the rules after it go on.
+        if memory_gate is None or memory_gate(msg):
+            logger.info("nora_chat_router: the memory of the conversation → DIRECT (only Nora holds mem0)")
+            return "DIRECT"
+        logger.info("nora_chat_router: a word of the memory rule, the person asks for something else → the rules go on")
     # //// Neoffice — a person answering the question their desk asked stays with that desk (05.11, #2285): « on facture à l'heure »,
     # //// said to the jobs pole that asked it, went to ventes by the classifier, and « le devis » would have by a rule. The board says
     # //// a question waits (_question_waiting). Not a question of their own, not a new request (« Fais une facture à Dupont »).
@@ -4645,6 +4650,79 @@ def _flow_gate(msg: str, *, call_llm_fn: Callable[..., Any], main_runtime: Optio
     logger.info("nora_chat_router: flow gate → %s%s", "oui" if verdict else "non", " (a conversation already preparing one)" if kept else "")
     return verdict
 # //// END Neoffice ////
+# //// Neoffice — 15.12.2026: the law of work in the classifier's prompt. A question of Swiss employment law asked without any document of
+# //// Neoffice (what an employer or an employee may or must do: a certificate from the first day, work on a Sunday, a sum taken from the
+# //// pay, the return from a maternity leave, a warning that is not signed, the age of a young worker, a move imposed) went to
+# //// support (« aide à l'utilisation ») or was answered « direct » (« une réponse en une phrase », « est-ce que tu peux ») by the
+# //// model, so the rh pole and its doctrine never saw it: in a hand-made exam of 100 such questions, 12 left rh. The lines tell the
+# //// model what the question is (the nature, with the laws that hold it, no list of subjects) and that it is neither 'direct' nor an
+# //// help request; they are added to the prompt at their anchors like _ROUTER_RULES, before them, and not for a turn from a window
+# //// (#3783). No key (rule N4 of the Nora chantier): the change leaves when its tests pass and the measure on the 481 requests of the
+# //// truth set says it does at least as well as before; to remove if it does worse.
+_ROUTER_LAW_RULES = (
+    (
+        "« quelle retenue à la source ? »).",
+        " Et le DROIT DU TRAVAIL suisse (CO, LTr, LAA, LPP) : ce qu'un employeur ou un salarié a le droit ou l'obligation de faire, "
+        "posé comme une demande d'avis ou un oui/non, même sans aucun document de Neoffice.",
+        "after",
+    ),
+    (
+        "En cas de doute entre un pôle et 'direct' pour une vraie demande métier, choisis le pôle.",
+        " Une question sur ce que le droit permet ou impose à un employeur ou à un salarié n'est jamais 'direct' : la réponse se "
+        "cherche dans la doctrine du pôle rh.",
+        "after",
+    ),
+    (
+        "→ le pôle concerné, même si la phrase commence par « est-ce que tu peux ».",
+        " Une demande d'avis sur ce qu'un employeur ou un salarié a le droit de faire est une demande, jamais une capacité.",
+        "after",
+    ),
+    (
+        "tickets, aide à l'utilisation.",
+        " L'aide pour utiliser Neoffice, jamais un conseil de droit.",
+        "after",
+    ),
+)
+
+# //// Neoffice — 15.12.2026: the memory rule (_MEMORY_RE) asks before it decides. « retiens », « retenez », « garde en mémoire »… sent a
+# //// message to DIRECT whatever else it said, so a question of law or of payroll that uses the verb « retenir » (« quelle part de
+# //// l'employé retient-on… ») never reached the classifier nor the rh pole. The rule now only SUGGESTS the memory of the conversation:
+# //// _memory_gate asks the model one closed question (« oui » or « non », the first word read strictly, like the window question), and
+# //// only a clean « non » lets the other rules and the classifier read the message; « oui », a failure, a timeout or any other answer
+# //// is the rule of before, DIRECT, to the byte. About 1 request in 100 carries a word of the rule, so the call costs next to nothing.
+_MEMORY_GATE_SYSTEM = (
+    "Tu aides le routeur de Neoffice. Réponds « oui » si la personne demande à Nora de retenir ou de se rappeler quelque chose de "
+    "CETTE conversation : un code, un numéro, un mot, une préférence qu'elle donne ou qu'elle a déjà donnée. Réponds « non » pour "
+    "tout le reste, même quand le message emploie le verbe retenir (une retenue, un calcul, une question de droit). "
+    "Tu réponds par UN SEUL mot : oui ou non. Aucune ponctuation, aucune explication."
+)
+_MEMORY_GATE_TIMEOUT = 5.0  # seconds: a gate that hangs must not double the wait of a turn
+
+
+def _memory_gate(msg: str, *, call_llm_fn: Callable[..., Any], main_runtime: Optional[dict], timeout: float) -> bool:
+    """True when the memory rule stands (the closed question says « oui », fails or is not understood); False only for a clean « non »."""
+    try:
+        resp = call_llm_fn(
+            task="nora_chat_routing",
+            messages=[
+                {"role": "system", "content": _MEMORY_GATE_SYSTEM},
+                {"role": "user", "content": msg[:2000]},
+            ],
+            max_tokens=8,
+            temperature=0.0,
+            timeout=min(timeout, _MEMORY_GATE_TIMEOUT),
+            main_runtime=main_runtime,
+        )
+        verdict = _window_question_verdict(resp.choices[0].message.content or "")
+    except Exception as exc:  # noqa: BLE001 — degrade to the memory rule of before, never raise
+        logger.warning("nora_chat_router: memory gate failed, the memory rule of before: %s", exc)
+        return True
+    if verdict is None:
+        logger.warning("nora_chat_router: memory gate unreadable, the memory rule of before")
+        return True
+    return verdict
+
+
 _router_flags_seen: dict = {}  # config.yaml path -> ((mtime_ns, size), {flag: on})
 
 
@@ -4686,12 +4764,23 @@ def _router_flag(flag: str) -> bool:
     return False
 
 
-def _with_router_rules(text: str) -> str:
-    """``text`` with the rules of _ROUTER_RULES added at their anchors; a rule whose anchor is not there once is left out."""
-    for anchor, added, where in _ROUTER_RULES:
+# //// Neoffice — 15.12.2026: one way to add lines at their anchors, for the rules of _ROUTER_RULES and the law of _ROUTER_LAW_RULES
+def _with_anchored_lines(text: str, lines: tuple) -> str:
+    """``text`` with each (anchor, added, where) of ``lines`` added at its anchor; a line whose anchor is not there once is left out."""
+    for anchor, added, where in lines:
         if text.count(anchor) == 1:
             text = text.replace(anchor, anchor + added if where == "after" else added + anchor, 1)
     return text
+
+
+def _with_router_rules(text: str) -> str:
+    """``text`` with the rules of _ROUTER_RULES added at their anchors; a rule whose anchor is not there once is left out."""
+    return _with_anchored_lines(text, _ROUTER_RULES)
+
+
+def _with_router_law(text: str) -> str:  # //// Neoffice — 15.12.2026, see _ROUTER_LAW_RULES
+    """``text`` with the lines of _ROUTER_LAW_RULES added at their anchors; a line whose anchor is not there once is left out."""
+    return _with_anchored_lines(text, _ROUTER_LAW_RULES)
 
 
 def _classifier_answer(raw: str, think: bool) -> str:
@@ -4716,8 +4805,8 @@ def _with_router_lead(text: str) -> str:
 
 def _classifier_system(window: bool = False, lead: bool = False) -> str:  # //// Neoffice — #3783: `window`; `lead`: router_think
     """The classifier's prompt: `_CLASSIFIER_SYSTEM`, the line of the room charge where the restaurant pole holds that tool, the
-    rules of _ROUTER_RULES where their key is on, for a turn that does not come from a window (`window` False), and the written lead
-    when `lead` (router_think on, never for a turn from a window)."""
+    lines of _ROUTER_LAW_RULES and the rules of _ROUTER_RULES where their key is on, for a turn that does not come from a window
+    (`window` False), and the written lead when `lead` (router_think on, never for a turn from a window)."""
     text = _CLASSIFIER_SYSTEM
     if _ROOM_CHARGE_ANCHOR in text and _resto_holds_the_room_charge():
         text = text.replace(_ROOM_CHARGE_ANCHOR, _ROOM_CHARGE_LINE + _ROOM_CHARGE_ANCHOR, 1)
@@ -4725,6 +4814,10 @@ def _classifier_system(window: bool = False, lead: bool = False) -> str:  # ////
     # //// to the projet pole the questions about the window's own work (« Quelles tâches ajouter pour ce service annuel ? »,
     # //// « Combien de temps prévoir ? ») that the window's choice line of #3601 keeps at the window, 5 cases on osiris. A turn
     # //// from a window gets the prompt of before the rules, byte for byte; the 481 requests of the routing bench carry no window.
+    # //// Neoffice — 15.12.2026, see _ROUTER_LAW_RULES: no key, not for a turn from a window; before the rules, so that the lines of a
+    # //// rule that shares an anchor with the law stay next to that anchor.
+    if not window:
+        text = _with_router_law(text)
     if _router_flag(_ROUTER_RULES_FLAG) and not window:
         text = _with_router_rules(text)
     if lead and not window:  # //// Neoffice — 04.12.2026, see _ROUTER_LEAD
@@ -4873,7 +4966,12 @@ def classify(
     # Latency: obvious messages skip the ~1s LLM call → the ack lands instantly.
     # //// Neoffice — asked again for a pole: the rules and the page already answered (exclude_direct)
     # //// Neoffice — nor for a turn from a window: the model reads the window sentence (see _window_choice_line)
-    fast = None if (exclude_direct or window is not None) else _fast_path(msg, prior)
+    fast = None if (exclude_direct or window is not None) else _fast_path(
+        msg,
+        prior,
+        # //// Neoffice — 15.12.2026: the memory rule asks the model before it decides, see _memory_gate
+        memory_gate=lambda text: _memory_gate(text, call_llm_fn=call_llm_fn, main_runtime=main_runtime, timeout=timeout),
+    )
     if fast:
         logger.info("nora_chat_router: keyword fast-path → %s (no LLM call)", fast)
         return fast
