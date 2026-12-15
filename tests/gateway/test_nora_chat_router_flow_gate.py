@@ -1,8 +1,8 @@
-"""A request to prepare an automation stays at the orchestrator, behind the site key nora_flow_authoring (Quest automations, lot 3).
+# //// Neoffice — added file (no upstream equivalent)
+"""A request to prepare an automation goes to the orchestrator, behind the site key nora_flow_authoring (Quest automations, lot 3).
 
-//// Neoffice — added file (no upstream equivalent).
-The four flow tools (nora_flow_catalog, nora_flow_create_draft, nora_flow_check, nora_flow_list) are the orchestrator's alone.
-On osiris, 14.12.2026, 14 real chat requests were played with the key on: not one called a flow tool. The gateway's keyword rules
+The orchestrator hands it to the desk of the document that triggers it; the desks hold the four flow tools (nora_flow_catalog,
+nora_flow_create_draft, nora_flow_check, nora_flow_list). On osiris, 14.12.2026, 14 real chat requests were played with the key on: not one called a flow tool. The gateway's keyword rules
 sent « à chaque nouvelle commande… », « quand un courrier arrive… », « quand un devis est enregistré… » to a pole (Support, Ventes,
 Comptabilité) before any model could pick a flow tool. Where `neoffice: {router_flow: true}` is in the specialists' config.yaml
 (written by the sync from the site key nora_flow_authoring), an ordinary chat turn is first put to the model as a closed question,
@@ -367,6 +367,28 @@ def test_a_flow_turn_reaches_the_orchestrator_with_its_instruction_and_no_pole_t
     assert decision["routed"] is False and decision["category"] == "DIRECT" and decision["task_id"] is None
     assert router._FLOW_HINT in (decision["agent_hint"] or "")
     assert of(calls, "classifier") == [] and http.calls == [], "no pole task, nothing said in the person's name"
+
+
+@pytest.mark.parametrize("answer", ["claire@exemple.ch", "à toute l'équipe de vente"])
+def test_the_answer_to_the_question_a_desk_waits_on_is_not_put_to_the_gate(home, monkeypatch, answer):
+    """The gate would say « oui » to an answer given in a kept conversation: the desk that asked keeps it (#2285), as for the
+    mailbox and the window."""
+    key_on(home)
+    monkeypatch.setattr(router, "_question_waiting", lambda *args, **kwargs: "ventes")
+    call, calls = model("oui", "support")
+    decision, _ = route(monkeypatch, answer, call)
+    assert of(calls, "gate") == []
+    assert decision["category"] == "ventes"
+    assert router._FLOW_HINT not in (decision.get("agent_hint") or "")
+
+
+def test_a_new_automation_request_is_still_put_to_the_gate_while_a_desk_waits(home, monkeypatch):
+    key_on(home)
+    monkeypatch.setattr(router, "_question_waiting", lambda *args, **kwargs: "ventes")
+    call, calls = model("oui")
+    decision, _ = route(monkeypatch, FLOW, call)
+    assert len(of(calls, "gate")) == 1
+    assert decision["category"] == "DIRECT" and router._FLOW_HINT in decision["agent_hint"]
 
 
 def test_the_instruction_names_the_tools_and_never_publishing(home):

@@ -1,6 +1,6 @@
+# //// Neoffice — added file (no upstream equivalent)
 """Scheduled tasks and one-off reminders read by Nora instead of by the router's code, each behind its own site key.
 
-//// Neoffice — added file (no upstream equivalent).
 The router used to hand a repeating request to Neoffice, which read the schedule with regular expressions, and a one-off
 reminder likewise. Where `neoffice: {router_tasks_by_agent: true}` (site key nora_tasks_by_agent) is in the specialists'
 config.yaml, a repeating request is the orchestrator's: she reads it and calls nora_schedule_task. Where

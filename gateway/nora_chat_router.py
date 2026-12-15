@@ -4528,8 +4528,9 @@ _ROUTER_RULES = (
         "after",
     ),
 )
-# //// Neoffice — Quest automations, lot 3 (14.12.2026): a request to prepare an automation stays at the orchestrator, the only one
-# //// that holds the four flow tools (nora_flow_catalog, nora_flow_create_draft, nora_flow_check, nora_flow_list; site key
+# //// Neoffice — Quest automations, lot 3 (14.12.2026): a request to prepare an automation is taken from the keyword rules and the
+# //// classifier and given to the orchestrator, who hands it to the desk of the document that triggers it (see _FLOW_HINT): the
+# //// desks hold the four flow tools (nora_flow_catalog, nora_flow_create_draft, nora_flow_check, nora_flow_list; site key
 # //// nora_flow_authoring). 14 real chat requests played on osiris with the key on: none called a flow tool; the keyword rules above
 # //// sent « à chaque nouvelle commande… », « quand un courrier arrive… », « quand un devis est enregistré… » to Support, Ventes or
 # //// Comptabilité before any model could choose. Where `neoffice: {router_flow: true}` is written (by the sync, from that same site
@@ -6304,6 +6305,10 @@ def route_chat_message(
     )
     _window_chosen = False  # //// Neoffice — set below when the model answers « fenetre » for a turn from a window (#3430, 28.11)
     _flow_turn = False  # //// Neoffice — set below when the flow gate says « oui » for an ordinary turn, see _ROUTER_FLOW_FLAG
+    # //// Neoffice — nor is the flow gate asked about the answer to a question a desk waits on: it stays with that desk (#2285),
+    # //// as for the mailbox and the window above. A new request is still put to the gate.
+    _flow_aside = bool(prior and prior.get("asked") and _fast_path(message, prior) == prior.get("pole"))
+    # //// END Neoffice ////
     _window_both = False  # //// Neoffice — set below for a turn asking for two things, one of them a pole's (#3896)
     _window_part = ""  # //// Neoffice — #3896: the pole's work alone, rewritten by the model; its task is made of it
     # //// END Neoffice ////
@@ -6407,7 +6412,7 @@ def route_chat_message(
             hint=(page_context or {}).get("pole_hint") if isinstance(page_context, dict) else None,  # //// Neoffice — see classify ////
             page_doctype=((page_context or {}).get("doctype") if isinstance(page_context, dict)  # //// Neoffice
                           and (page_context or {}).get("name") else None),
-            flow_gate=True,  # //// Neoffice — Quest automations, lot 3: only this call, the ordinary turn, asks the gate
+            flow_gate=not _flow_aside,  # //// Neoffice — Quest automations, lot 3: only this call, the ordinary turn, asks the gate
             conversation_id=conversation_id,
         )
         # //// Neoffice — the gate said « oui »: the orchestrator's turn, see _ROUTER_FLOW_FLAG. The fast answer asked beside is
