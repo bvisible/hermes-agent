@@ -58,6 +58,14 @@ _CLIENT_ERROR_TYPES = ("MemoryNotFoundError", "ValidationError")
 # Placeholder user_id. initialize() treats it as "no operator-configured user_id"
 # so legacy mem0.json files written by the wizard don't override gateway-native ids.
 _DEFAULT_USER_ID = "hermes-user"
+# //// Neoffice — maintenance#4095. The gateway's identity for a process nobody owns is the account of the machine,
+# //// `uid:<n>`. It is no person: a one-shot task Nora starts (`hermes chat -q` is a client: the agent and this plugin run
+# //// in the gateway it talks to, or in a worker interpreter the gateway starts for the task) lands in that one bucket,
+# //// shared by the tasks of every person, and read all of them. Such an id gets no bucket of its own: reads see the
+# //// company's alone, nothing is captured or stored for it. The identity cannot be passed in by the environment of
+# //// the process (get_secret reads the profile's scope, not os.environ): the plugin recognises it by its form.
+_MACHINE_OWNER = re.compile(r"uid:\d+")
+# //// END Neoffice ////
 
 # sync_turn sends the whole turn to the backend for fact extraction. OSS embedding
 # models often have small context windows (bge-small-zh-v1.5: 512 tokens ≈ 500 chars;
@@ -685,6 +693,9 @@ class Mem0MemoryProvider(MemoryProvider):
         # The literal placeholder counts as unset so wizard users still get gateway-native ids.
         configured = cfg.get("user_id")
         self._user_id = (None if configured == _DEFAULT_USER_ID else configured) or kwargs.get("user_id") or _DEFAULT_USER_ID
+        # //// Neoffice — maintenance#4095: the account of the machine is no owner (see _MACHINE_OWNER).
+        self._ownerless = bool(_MACHINE_OWNER.fullmatch(str(self._user_id or "")))
+        # //// END Neoffice ////
         # Persisted rerank preference: default for mem0_search when the model omits ``rerank``. Platform-only.
         _rr = cfg.get("rerank", False)
         self._rerank_default = _rr.lower() in ("true", "1", "yes") if isinstance(_rr, str) else bool(_rr)
@@ -732,6 +743,8 @@ class Mem0MemoryProvider(MemoryProvider):
         # //// `filters={"user_id": self._user_id}` at each call site; mirror that literal
         # //// here so the per-user bucket keeps the exact upstream shape.
         buckets = [{"user_id": self._user_id}]
+        if getattr(self, "_ownerless", False):  # //// Neoffice — the machine's id has no memory of its own (#4095)
+            buckets = []
         company_id = getattr(self, "_company_id", None)
         # //// Neoffice — `company_recall: false` in mem0.json leaves the company bucket
         # //// out of every read: search, list, prefetch and the webhook's memory_read (#881).
@@ -892,6 +905,9 @@ class Mem0MemoryProvider(MemoryProvider):
         # //// its raw turns into what every colleague recalls (#881).
         if self._own_bucket_is_company():
             return
+        # //// Neoffice — the account of the machine (a task Nora runs on her own) stores nothing (#4095).
+        if self._writes_no_memory():
+            return
         # //// END Neoffice ////
 
         def _sync():
@@ -1046,6 +1062,17 @@ class Mem0MemoryProvider(MemoryProvider):
         company_id = getattr(self, "_company_id", None)
         return bool(company_id) and self._user_id == company_id
 
+    # //// Neoffice — maintenance#4095: a process nobody owns stores nothing, and the tools that write say so.
+    def _writes_no_memory(self) -> bool:
+        """True when this process may store no memory for its user: it has no owner but the account of the machine
+        (a task Nora runs on her own, maintenance#4095)."""
+        return bool(getattr(self, "_ownerless", False))
+
+    _NO_MEMORY_WRITTEN = (
+        "This conversation may not store a memory (a task Nora runs on her own, or one with no person). "
+        "Nothing was stored.")
+    # //// END Neoffice ////
+
     def _tool_add(self, args: dict) -> str:
         # //// Neoffice — accept the legacy `conclusion` spelling (pre-v2026.7.1 SOUL prompts
         # //// and skills still say mem0_conclude(conclusion=...)).
@@ -1060,6 +1087,8 @@ class Mem0MemoryProvider(MemoryProvider):
         # //// is worth keeping, so it lands in the caller's own bucket and the result says so.
         # //// The company bucket is written by the gateway's signed memory_retain alone.
         company_refused = str(args.get("scope") or "").strip().lower() == "company"
+        if self._writes_no_memory():  # //// Neoffice — #4095
+            return tool_error(self._NO_MEMORY_WRITTEN)
         if self._own_bucket_is_company():
             return tool_error(
                 "This conversation's user id is the shared company memory's id, so a fact "
@@ -1146,6 +1175,8 @@ class Mem0MemoryProvider(MemoryProvider):
             # //// try: a lookup that fails refuses the write (fail closed), and a "not found"
             # //// from the backend is answered like any other unknown id.
             if tool_name in self._OWNED_WRITE_TOOLS:
+                if self._writes_no_memory():  # //// Neoffice — #4095
+                    return tool_error(self._NO_MEMORY_WRITTEN)
                 refusal = self._refuse_unowned_memory(
                     str(args["memory_id"]), allow_company=kwargs.get("allow_company_bucket") is True)
                 if refusal is not None:
@@ -1191,6 +1222,10 @@ class Mem0MemoryProvider(MemoryProvider):
         `extra_metadata` joins the channel tag on every fact of the call: memory_retain
         marks there the company facts a conversation taught (#958, _neoffice_heard_label)."""
         if self._backend is None or self._is_breaker_open():
+            return 0
+        # //// Neoffice — the account of the machine keeps no memory of its own (#4095); the company's bucket is
+        # //// written by a process that has an owner.
+        if scope != "company" and getattr(self, "_ownerless", False):
             return 0
         # //// Neoffice — a user write must never land in the company bucket unfiltered (#881):
         # //// store nothing, so the short count keeps NORA's rows pending and visible.
