@@ -269,6 +269,15 @@ def test_the_question_says_an_automation_is_for_later_each_time_and_one_off_work
         assert part in system, part
 
 
+def test_a_task_at_a_rhythm_of_the_calendar_is_a_non_even_on_documents(home):
+    """maintenance#4098, Jérémy's choice A: « Tous les 15 jours, relance les factures impayées » is a scheduled task (the card of
+    task_router.py), not an automation. The question says that a rhythm of the calendar, with or without an hour, is a « non »,
+    even when the task works on documents; the model decides (rule N1)."""
+    system = router._FLOW_GATE_SYSTEM
+    for part in ("rythme du calendrier", "avec ou sans heure", "même quand elle porte sur des documents"):
+        assert part in system, part
+
+
 def test_a_failed_gate_keeps_the_conversation_as_it_was(home):
     key_on(home)
     gated(FLOW, "oui", conversation_id="conv-a")

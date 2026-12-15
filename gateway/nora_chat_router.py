@@ -4544,13 +4544,21 @@ _ROUTER_RULES = (
 # //// Never for a turn from a window (its own question, #3783), a pole the page chose, a re-ask for a pole, or a caller that does not
 # //// pass flow_gate. Off: no call, no state, the router of before.
 _ROUTER_FLOW_FLAG = "router_flow"
+# //// Neoffice — 15.12.2026, maintenance#4098, Jérémy's choice A: a task that comes back at a rhythm of the calendar, with or without
+# //// an hour, is a scheduled task and stays the card of task_router.py, even when it works on documents. The question said « non »
+# //// only for a simple task at a fixed hour, and « Tous les 15 jours, relance les factures impayées » was answered « oui » 5 times
+# //// in 5 (night of 14 to 15.12, three replays, the day bench): a flow draft on a schedule instead of the card. The model decides
+# //// (rule N1): the sentence describes the kind of request, and no word of a request is read in code.
 _FLOW_GATE_QUESTION = (
     "Tu aides le routeur de Neoffice. Réponds « oui » si la personne demande une AUTOMATISATION : quelque chose que Neoffice fera "
     "de lui-même, plus tard et chaque fois qu'un événement arrive (un document créé, enregistré ou validé, une date dépassée, un "
     "courrier reçu), éventuellement en plusieurs étapes enchaînées ou sous condition. Réponds « non » pour tout ce qui est à faire "
     "maintenant, une seule fois (valider, envoyer, importer, préparer, corriger ou supprimer un document, même en plusieurs "
-    "étapes), pour une tâche simple qui se répète à heure fixe (« chaque matin à 8 h, envoie-moi… »), un rappel, une question, une "
-    "liste, une lecture de chiffres, un message qui ne fait que compléter ou préciser une demande d'avant, ou tout autre travail. "
+    # //// Neoffice — 15.12.2026, maintenance#4098: the « non » of a scheduled task at a rhythm of the calendar, see above
+    "étapes), pour une tâche planifiée qui se répète à heure fixe ou à un autre rythme du calendrier, avec ou sans heure, même "
+    "quand elle porte sur des documents (« chaque matin à 8 h, envoie-moi… », « le 1er de chaque mois, relance… »), un rappel, "
+    "une question, une liste, une lecture de chiffres, un message qui ne fait que compléter ou préciser une demande d'avant, ou "
+    "tout autre travail. "
 )
 # Only where the code knows the conversation prepares an automation (_FLOW_THREADS): the model never sees the conversation, so a
 # clause that always said « or a continuation » made it answer « oui » to any short follow-up (16 of 481 real requests, 14.12.2026).
