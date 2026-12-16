@@ -9,7 +9,8 @@ from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource
 from gateway.session_contract import SessionRef
 from hermes_state_keys import local_identity
-from hermes_state_local import POLICY_PREFIX, local_receipt
+# //// Neoffice — OPEN_RECEIPT_KEYS_SQL, for _BOOT_RECEIPTS_SQL below
+from hermes_state_local import OPEN_RECEIPT_KEYS_SQL, POLICY_PREFIX, local_receipt
 from hermes_state_runtime import RuntimeStoreError, list_session_admissions
 
 
@@ -422,10 +423,18 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
 # The receipts boot restores: an open row (or one compressed away, for its catch-up), unsettled input
 # or a stored close. An ended session keeps its receipt and stays resumable; ``authorize`` restores it
 # on first touch, so the live registry no longer grows with every session ever opened (#143547 LC-36).
+# //// Neoffice — upstream reads the value of every receipt to find its target (``m.key LIKE ?``). The values are now read
+# //// only for the receipts that can match: the ones whose target may be open, told by their key alone, the ones with
+# //// unsettled input and the ones with a stored close (see OPEN_RECEIPT_KEYS_SQL). The same receipts come out, but for
+# //// an unreadable one over an ended owner: boot refused and logged it, its first touch does now.
 _BOOT_RECEIPTS_SQL = (
     "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
     "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
-    "WHERE m.key LIKE ? AND (s.ended_at IS NULL OR s.end_reason = 'compression' "
+    # //// Neoffice — the three sets of keys, in place of upstream's `m.key LIKE ?`
+    f"WHERE m.key IN ({OPEN_RECEIPT_KEYS_SQL} "
+    f"UNION SELECT '{POLICY_PREFIX}' || target_session_id FROM session_admissions WHERE status IN ('queued','started','unknown') "
+    f"UNION SELECT '{POLICY_PREFIX}' || substr(key, length(?) + 1) FROM state_meta WHERE key GLOB ? || '*') "
+    "AND (s.ended_at IS NULL OR s.end_reason = 'compression' "
     "OR EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(m.key, ?) "
     "AND a.status IN ('queued','started','unknown')) "
     "OR EXISTS (SELECT 1 FROM state_meta c WHERE c.key = ? || substr(m.key, ?)))")
@@ -457,6 +466,10 @@ def release_handed_off_receipts(db, *, epoch):
 
     def write(conn):
         _epoch(conn, epoch)
+        # //// Neoffice — a store with no messaging session has nothing to release: not one receipt's value is read. Upstream
+        # //// reads them all, then keeps the messaging rows; a pole's store holds thousands and never a messaging row.
+        if not any(_messaging_platform(row[0]) for row in conn.execute('SELECT DISTINCT source FROM sessions')):
+            return {}
         moved = {owner: (target, source) for owner, (target, source) in moved_receipts(conn).items()
                  if _messaging_platform(source) is not None}
         return hand_off_conversations(conn, moved)
@@ -469,8 +482,9 @@ def local_receipt_ids(authority):
     from gateway.session_viewer_close import CLOSE_PREFIX
     start = len(POLICY_PREFIX) + 1
     with authority.db._read_ctx() as conn:
+        # //// Neoffice — the parameters of our query: the close prefix twice, in place of upstream's LIKE pattern
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start, CLOSE_PREFIX, start))]
+            _BOOT_RECEIPTS_SQL, (CLOSE_PREFIX, CLOSE_PREFIX, start, CLOSE_PREFIX, start))]
 
 
 def recover_local_sessions(authority, *, schedule=False):

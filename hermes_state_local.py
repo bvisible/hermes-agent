@@ -10,6 +10,18 @@ POLICY_PREFIX = 'gateway.local_policy.v1:'
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
 API_DECLARED_PREFIX = 'gateway.api.conversation.v1.'
 
+# //// Neoffice — the receipts an ended conversation leaves are told by their key alone. Upstream reads every receipt ever
+# //// minted (14 KB each) one by one when the gateway stops, and all their values again when it starts: with 22 000 of
+# //// them in nine profiles a stop on a cold disk outlasted the 60 s shutdown watchdog, which killed the gateway 81 times
+# //// in a month, and a start took 4 min 30 before the webhook answered (neoffice-maintenance#3049, 16.12.2026).
+# //// A receipt's current target is its owner or a child down the owner's parent_session_id chain
+# //// (validate_local_lineage): an owner ended by anything but a compression, with no child, is that target, and it is
+# //// ended. Only the key index and ``sessions`` are read. To drop when upstream stops scanning the values at boot and stop.
+OPEN_RECEIPT_KEYS_SQL = (
+    f"SELECT k.key FROM state_meta k WHERE k.key GLOB '{POLICY_PREFIX}*' AND NOT EXISTS ("
+    f"SELECT 1 FROM sessions o WHERE o.id = substr(k.key, {len(POLICY_PREFIX) + 1}) AND o.ended_at IS NOT NULL "
+    "AND o.end_reason IS NOT 'compression' AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent_session_id = o.id))")
+
 
 def commit_local_session(db, *, epoch, receipt):
     """Reserve the row, route and immutable policy together, before publication. A staged receipt's

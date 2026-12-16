@@ -7,7 +7,8 @@ A later ``session/load`` + prompt reopens the row (``session_local_recovery.reop
 """
 import logging
 
-from hermes_state_local import POLICY_PREFIX, end_idle_local_session, local_receipt
+# //// Neoffice — OPEN_RECEIPT_KEYS_SQL, for end_idle_acp_sessions below
+from hermes_state_local import OPEN_RECEIPT_KEYS_SQL, POLICY_PREFIX, end_idle_local_session, local_receipt
 from hermes_state_runtime import RuntimeStoreError
 
 ACP_END_REASON = 'acp_disconnect'
@@ -67,6 +68,7 @@ async def reopen_if_reattached(authority, session_id, ended):
 def end_idle_acp_sessions(authority):
     """Gateway shutdown: every ACP session nobody is viewing, attached this run or not."""
     with authority.db._read_ctx() as conn:
-        ids = [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            'SELECT key FROM state_meta WHERE key LIKE ?', (POLICY_PREFIX + '%',))]
+        # //// Neoffice — only a receipt whose target may still be open: an ended one has nothing left to end, and
+        # //// upstream reads every receipt ever minted here, on the stop's own clock (see OPEN_RECEIPT_KEYS_SQL).
+        ids = [row[0][len(POLICY_PREFIX):] for row in conn.execute(OPEN_RECEIPT_KEYS_SQL)]
     return sum(end_idle_acp_session(authority, sid) for sid in ids)
