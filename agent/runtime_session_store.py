@@ -225,10 +225,11 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     # //// Neoffice — #3081: a worker reads its own session row about fifteen times while it starts (the compressor binds seven durable
     # //// values, twice; the turn reads the title, the lineage...), and each read is a journaled round trip to the owner: two atomic
-    # //// writes with a directory fsync, and one RPC. With `read_memo_enabled` (the profile's `neoffice.session_read_memo`, written
-    # //// by our sync only where a site key is on) get_session answers a repeated read of the OWN row from memory for READ_MEMO_TTL_S
-    # //// seconds, until any other operation goes through _apply (a write may change the row). Off, nothing below runs and every read
-    # //// goes to the owner as upstream does. An operation this list does not name counts as a write and drops the memo (an upstream
+    # //// writes with a directory fsync, and one RPC. With `read_memo_enabled` (set by every worker at its start since 16.12.2026,
+    # //// agent/managed_worker.py apply_startup_settings: no feature key, rule N4 of the Nora chantier) get_session answers a
+    # //// repeated read of the OWN row from memory for READ_MEMO_TTL_S seconds, until any other operation goes through _apply (a
+    # //// write may change the row). Off (a store no worker start set), nothing below runs and every read goes to the owner as
+    # //// upstream does. An operation this list does not name counts as a write and drops the memo (an upstream
     # //// rename can only cost the gain, never serve a stale row). While a write failed or waits for its receipt the memo is not served:
     # //// the read takes upstream's path, which raises. To retire when upstream reads the row once per bind.
     read_memo_enabled = False

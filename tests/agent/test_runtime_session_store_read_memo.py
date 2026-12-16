@@ -1,9 +1,10 @@
 # //// Neoffice — added file (no upstream equivalent): the tests of the read memo of a worker's session row (#3081).
 """The read memo of a worker's own session row (#3081, Neoffice): a repeated read costs one round trip to the owner, not one each.
 
-Key off, every read goes to the owner exactly as before: the same calls and the same journal. Key on, a read repeated inside the window is
-served from memory until anything else is written, what the caller gets is always a copy, and nothing is served while a write failed or
-waits for its receipt (the read then takes upstream's path, which raises)."""
+Off (a store that no worker start turned on), every read goes to the owner exactly as before: the same calls and the same journal. On
+(every worker since 16.12.2026, no feature key), a read repeated inside the window is served from memory until anything else is
+written, what the caller gets is always a copy, and nothing is served while a write failed or waits for its receipt (the read then
+takes upstream's path, which raises)."""
 import copy
 
 import pytest

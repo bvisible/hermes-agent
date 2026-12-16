@@ -7,8 +7,8 @@ one that happened to contain the verb « retenir » never reached the model at a
 The classifier's prompt now names the law of work under rh and says that such a question is never 'direct' nor an help request
 (_ROUTER_LAW_RULES), and the memory rule asks the model one closed question before it decides (_memory_gate). Rule N4 of the Nora
 chantier: no key, one path; it leaves when its tests pass and the measure on the real requests says it does at least as well as
-before. A turn from a window gets the prompt of before, to the byte, as for the rules of #3766 (#3783). All sentences below are
-invented.
+before. A turn from a window is decided by the window question (#3783, at every site since 16.12.2026): the classifier asked
+beside it is the one of a turn without a window, the law and the rules of #3766 included. All sentences below are invented.
 """
 
 from types import SimpleNamespace
@@ -100,26 +100,21 @@ def test_a_law_line_whose_anchor_is_gone_is_left_out_alone(monkeypatch):
     assert all(added in said for _, added, _ in router._ROUTER_LAW_RULES[1:])
 
 
-def test_a_turn_without_a_window_carries_the_law_whatever_the_other_keys(home):
-    profile(home, "compta", "neoffice:\n  session_read_memo: true\n")
-    assert router._classifier_system() == with_law()
+# //// Neoffice — 16.12.2026: the rules of #3766 are read as on at every site and the written lead is deleted (rule N4 of the Nora
+# //// chantier): the prompt of a turn without a window is the law and the rules, with no key in any profile.
+def test_a_turn_without_a_window_carries_the_law_and_the_rules(home):
+    assert router._classifier_system() == router._with_router_rules(with_law())
     assert router._classifier_system() != router._CLASSIFIER_SYSTEM
 
 
-def test_a_turn_from_a_window_gets_the_prompt_of_before_the_law(home):
-    profile(home, "projet", "neoffice:\n  router_rules: true\n  router_think: true\n")
-    assert router._classifier_system(window=True) == router._CLASSIFIER_SYSTEM
-    model, calls = model_that_says("fenetre")
-    question = "Quelles tâches ajouter pour ce service annuel ?"  # invented
-    assert router.classify(question, call_llm_fn=model, main_runtime=None, window="Nouvelle intervention", window_line=True) == "DIRECT"
-    assert calls[0]["messages"][0]["content"] == router._CLASSIFIER_SYSTEM
+# //// Neoffice — 16.12.2026: the test of the prompt asked for a window (`_classifier_system(window=True)`, the prompt of before the
+# //// law) is deleted with that prompt: every turn from a window takes the window question, read as on at every site since
+# //// 16.12.2026 with no key (rule N4 of the Nora chantier), and its classifier is the one of a turn without a window.
 
 
-def test_the_law_the_rules_and_the_lead_together(home):
-    profile(home, "compta", "neoffice:\n  router_rules: true\n  router_think: true\n")
-    said = router._classifier_system(lead=True)
-    assert said == router._with_router_lead(router._with_router_rules(with_law()))
-    assert said.endswith(router._ROUTER_LEAD_END)
+def test_the_law_and_the_rules_together(home):
+    said = router._classifier_system()
+    assert said == router._with_router_rules(with_law())
     assert all(added in said for _, added, _ in router._ROUTER_LAW_RULES)
     assert all(added in said for _, added, _ in router._ROUTER_RULES)
 
@@ -138,7 +133,7 @@ def test_the_law_and_the_room_charge_together(home):
 def test_classify_sends_the_law_to_the_model(home):
     model, calls = model_that_says("compta")
     assert router.classify(SENTENCE, call_llm_fn=model, main_runtime=None) == "compta"
-    assert calls[0]["messages"][0]["content"] == with_law()
+    assert calls[0]["messages"][0]["content"] == router._with_router_rules(with_law())  # //// Neoffice — 16.12.2026: and the rules
     assert calls[0]["max_tokens"] == 8
 
 
@@ -200,7 +195,7 @@ def test_a_no_on_a_message_no_rule_takes_goes_to_the_classifier(home):
     model, calls = model_that_says("non", "rh")
     assert router.classify(MEMORY_WORD_ONLY, call_llm_fn=model, main_runtime=None) == "rh"
     assert len(calls) == 2
-    assert calls[1]["messages"][0]["content"] == with_law()
+    assert calls[1]["messages"][0]["content"] == router._with_router_rules(with_law())  # //// Neoffice — 16.12.2026: and the rules
     assert calls[1]["messages"][1]["content"] == MEMORY_WORD_ONLY
 
 
@@ -227,13 +222,12 @@ def test_the_gate_is_asked_only_where_the_memory_rule_decides(home):
     assert len(calls) == 1 and calls[0]["messages"][0]["content"] != router._MEMORY_GATE_SYSTEM
 
 
-def test_a_turn_from_a_window_or_asked_again_for_a_pole_is_not_asked(home):
-    model, calls = model_that_says("fenetre")
-    assert router.classify(MEMORY, call_llm_fn=model, main_runtime=None, window="Nouvelle intervention", window_line=True) == "DIRECT"
-    assert len(calls) == 1 and calls[0]["messages"][0]["content"] == router._CLASSIFIER_SYSTEM
+# //// Neoffice — 16.12.2026: the half of a turn from a window is deleted: since the window question is asked at every site (rule N4),
+# //// the classifier beside it is the one of a turn without a window, which asks the gate where the memory rule decides.
+def test_a_turn_asked_again_for_a_pole_is_not_asked(home):
     model, calls = model_that_says("ventes")
     assert router.classify(MEMORY, call_llm_fn=model, main_runtime=None, exclude_direct=True) == "ventes"
-    assert len(calls) == 1 and calls[0]["messages"][0]["content"] == with_law()
+    assert len(calls) == 1 and calls[0]["messages"][0]["content"] == router._with_router_rules(with_law())
 
 
 def test_the_fast_path_without_a_gate_is_the_rule_of_before():

@@ -46,8 +46,8 @@ def real_pole(tmp_path, monkeypatch):
     hermes = tmp_path / "hermes"
     home = (hermes / "profiles" / "ventes").resolve()
     home.mkdir(parents=True)
-    (home / "config.yaml").write_text("neoffice:\n  worker_head_start: true\n", encoding="utf-8")
-    head._config_cache.clear()
+    # //// Neoffice — 16.12.2026: a pole's config with no flag, none is read any more (rule N4 of the Nora chantier)
+    (home / "config.yaml").write_text("model: {default: nora}\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(hermes))
     monkeypatch.setenv("HERMES_KANBAN_HOME", str(hermes))
     from hermes_cli import kanban_db as kb

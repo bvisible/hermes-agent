@@ -3,16 +3,14 @@
 //// Neoffice — added file (no upstream equivalent).
 On osiris, 06.12.2026, with router_window_question on: « Remplis la fenêtre … et envoie-leur par e-mail la facture du mois »,
 written from the drawer beside a creation window, went whole to one pole. The pole cannot see the window and asked « laquelle ? »:
-the window's half was lost. Where `neoffice: {router_window_both: true}` is in a specialist's config.yaml (written by the sync from
-the site key hermes_router_window_both) and the closed question of #3783 is asked, a second closed question is asked at the
-same time: the same question with a third answer, « deux », of which only « deux » is read. The model says it, no word in the
+the window's half was lost. Where the closed question of #3783 is asked (every turn from a window), a second closed question is
+asked at the same time, at every site since 16.12.2026 with no feature key (rule N4 of the Nora chantier): the same question with a third answer, « deux », of which only « deux » is read. The model says it, no word in the
 code (rule N1). « deux » and a pole from the classifier: the pole gets its task, told that the window's part is done beside it, and the turn goes on to Nora with the
 window's instruction, told that the pole's part is handed. The pole gets its part alone, never the whole message (version 5:
 handed the whole message, a pole did the window's work on osiris): the model splits the message in two lines, « FENÊTRE: … » and
 « AUTRE: … », and the pole's task is made of the second (version 6: asked to rewrite the other work alone, the model kept the
 window's work in it). Nora's line quotes the part handed (version 7: told only that « the pole's part » was handed, she said a
-window's work was the pole's). The window question itself is never changed. Rule N4: with the
-key off the question, its prompt and every route are those of before, to the byte. All names are invented.
+window's work was the pole's). The window question itself is never changed. All names are invented.
 """
 
 import sys
@@ -50,12 +48,6 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def keys(home, question=True, both=True):
-    lines = ["neoffice:"] + (["  router_window_question: true"] if question else []) + (["  router_window_both: true"] if both else [])
-    (home / "profiles" / "ventes" / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    R._router_flags_seen.clear()
-
-
 def model(question, classifier, both="non", part=SPLIT):
     """A model that answers the window question with ``question``, the question of two things with ``both``, the pole's part
     with ``part`` and the classifier with ``classifier`` (an Exception is raised). Each call is recorded with what it was."""
@@ -82,20 +74,18 @@ def of(calls, kind):
 # ── the questions ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_key_off_the_calls_and_routes_are_those_of_before(home):
-    keys(home, both=False)
+# //// Neoffice — 16.12.2026: the second question with no key (rule N4); the tests of the key off and of its reader are deleted, this
+# //// one says the new fact: a key written false or no Hermes home at all, the second question is asked beside the window question.
+def test_a_key_false_or_no_home_still_asks_the_second_question(home, monkeypatch):
+    (home / "profiles" / "ventes" / "config.yaml").write_text("neoffice:\n  router_window_both: false\n", encoding="utf-8")
     call, calls = model("non", "ventes", both="deux")
     said = R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
-    assert said == "ventes" and not isinstance(said, R._WindowBoth)
-    assert len(of(calls, "question")) == 1 and of(calls, "both") == [], "no second question"
-
-
-def test_the_key_without_the_window_question_changes_nothing(home):
-    keys(home, question=False)
-    call, calls = model("oui", "projet", both="deux")
-    said = R.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE)
-    assert said == "projet" and of(calls, "question") == [] and of(calls, "both") == []
-    assert [c["messages"][0]["content"] for c in of(calls, "classifier")] == [R._CLASSIFIER_SYSTEM]
+    assert isinstance(said, R._WindowBoth) and said == "ventes" and said.part == PART
+    assert len(of(calls, "question")) == 1 and len(of(calls, "both")) == 1
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: (_ for _ in ()).throw(RuntimeError("no home")))
+    call, calls = model("non", "ventes", both="deux")
+    said = R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
+    assert isinstance(said, R._WindowBoth) and len(of(calls, "both")) == 1
 
 
 def test_the_second_question_is_the_window_question_with_a_third_answer():
@@ -118,7 +108,6 @@ def test_the_second_question_says_deux_wherever_each_work_stands():
 
 
 def test_the_window_question_is_never_changed_and_the_second_sees_the_message_alone(home):
-    keys(home)
     call, calls = model("non", "projet", both="non")
     prior = {"msg": "Combien d'heures sur cette réparation ?", "pole": "projet"}
     R.classify("Et pour la semaine passée ?", call_llm_fn=call, main_runtime=None, window=TITLE, prior=prior)
@@ -132,7 +121,6 @@ def test_the_window_question_is_never_changed_and_the_second_sees_the_message_al
 @pytest.mark.parametrize("window", ["oui", "non"])
 @pytest.mark.parametrize("pole", ["ventes", "compta", "projet"])
 def test_two_things_and_a_pole_is_the_window_and_that_pole(home, window, pole):
-    keys(home)
     call, _ = model(window, pole, both="deux")
     said = R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
     assert isinstance(said, R._WindowBoth) and said == pole and said.part == PART
@@ -140,7 +128,6 @@ def test_two_things_and_a_pole_is_the_window_and_that_pole(home, window, pole):
 
 @pytest.mark.parametrize("classifier", ["direct", "", RuntimeError("busy")])
 def test_two_things_without_a_pole_are_the_routes_of_the_window_question(home, classifier):
-    keys(home)
     call, _ = model("oui", classifier, both="deux")
     said = R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
     assert isinstance(said, R._WindowChoice) and said == "DIRECT"
@@ -151,7 +138,6 @@ def test_two_things_without_a_pole_are_the_routes_of_the_window_question(home, c
 
 @pytest.mark.parametrize("both", ["oui", "non", "peut-être", "deuxième", "", RuntimeError("box down")])
 def test_one_thing_or_a_failed_second_question_is_the_route_of_before(home, both):
-    keys(home)
     call, _ = model("oui", "projet", both=both)
     assert isinstance(R.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE), R._WindowChoice)
     call, _ = model("non", "analyse", both=both)
@@ -160,14 +146,12 @@ def test_one_thing_or_a_failed_second_question_is_the_route_of_before(home, both
 
 
 def test_a_failed_window_question_is_direct_whatever_the_second_says(home):
-    keys(home)
     call, _ = model(RuntimeError("box down"), "ventes", both="deux")
     said = R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
     assert said == "DIRECT" and not isinstance(said, (R._WindowChoice, R._WindowBoth))
 
 
 def test_the_three_calls_run_at_the_same_time(home, monkeypatch):
-    keys(home)
     call, calls = model("non", "ventes", both="non")
 
     def slow(**kwargs):
@@ -181,7 +165,6 @@ def test_the_three_calls_run_at_the_same_time(home, monkeypatch):
 
 
 def test_the_poles_part_is_asked_after_two_things_and_a_pole_only_with_the_message_alone(home):
-    keys(home)
     call, calls = model("non", "projet", both="deux")
     prior = {"msg": "Combien d'heures sur cette réparation ?", "pole": "projet"}
     R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE, prior=prior)
@@ -204,12 +187,11 @@ def test_the_poles_part_is_asked_after_two_things_and_a_pole_only_with_the_messa
     RuntimeError("box down"),
 ])
 def test_a_part_that_is_not_one_is_the_route_of_the_window_question(home, part):
-    keys(home)
     call, _ = model("oui", "projet", both="deux", part=part)
     assert isinstance(R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE), R._WindowChoice)
     call, _ = model("non", "ventes", both="deux", part=part)
     said = R.classify(MIXED, call_llm_fn=call, main_runtime=None, window=TITLE)
-    assert said == "ventes" and not isinstance(said, (R._WindowChoice, R._WindowBoth)), "the pole, as before the key"
+    assert said == "ventes" and not isinstance(said, (R._WindowChoice, R._WindowBoth)), "the pole, as without « deux »"
 
 
 def test_the_part_is_read_as_a_fact_only():
@@ -221,14 +203,6 @@ def test_the_part_is_read_as_a_fact_only():
     assert R._window_part_of(f"FENÊTRE: x\nAUTRE: Envoie : la facture", MIXED) == "Envoie : la facture", "a colon in the text"
     assert R._window_part_of(None, MIXED) is None
     assert R._window_part_of(f"FENÊTRE: x\nAUTRE: {'y' * 900}", MIXED) == "y" * 600
-
-
-def test_the_flag_is_read_like_the_others(home):
-    (home / "profiles" / "rh" / "config.yaml").write_text("neoffice:\n  router_window_both: 'true'\n", encoding="utf-8")
-    assert R._router_flag(R._ROUTER_WINDOW_BOTH_FLAG) is False, "only the boolean true"
-    (home / "profiles" / "rh" / "config.yaml").write_text("neoffice:\n  router_window_both: true\n", encoding="utf-8")
-    R._router_flags_seen.clear()
-    assert R._router_flag(R._ROUTER_WINDOW_BOTH_FLAG) is True
 
 
 # ── the turn ────────────────────────────────────────────────────────────────────────────────────────────────────────

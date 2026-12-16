@@ -12,6 +12,10 @@ Plan 150 kept every such turn for the orchestrator; the replay of 28.11 showed t
 in place of the work of a pole (an invoice, the hours of a job). Plan 154 gives the turn back to the classifier, with one choice
 more, « fenetre », and without the keyword fast path: « fenetre » is the turn's own path (NORA, with the window's instruction),
 a pole is that pole, a recurring request the scheduled tasks'. Without a window nothing changes, byte for byte.
+
+Since 16.12.2026 every turn from a window is decided first by the closed question of #3783 (test_nora_chat_router_window_question.py),
+read as on at every site: « oui » is the turn's own path, « non » the word of the classifier of a turn without a window. The tests
+of the classifier's own « fenetre » for a turn from a window ran only with that question off: they are deleted with that path.
 """
 
 import io
@@ -80,6 +84,22 @@ def _no_llm(**kw):
 class _Reply:
     def __init__(self, content):
         self.choices = [type("C", (), {"message": type("M", (), {"content": content})()})()]
+
+
+# //// Neoffice — 16.12.2026: the window question is asked for every turn from a window at every site (#3783, no key, rule N4 of
+# //// the Nora chantier). A model that answers it ``question``, the question of two things « non » (#3896), any other call ``word``.
+def _window_says(question, word):
+    def call(**kw):
+        _LLM_CALLS.append(kw)
+        system = kw["messages"][0]["content"]
+        return _Reply(question if system == R._WINDOW_QUESTION_SYSTEM else "non" if system == R._WINDOW_BOTH_SYSTEM else word)
+
+    return call
+
+
+def _questions():
+    """How many times the window question was asked."""
+    return sum(1 for kw in _LLM_CALLS if kw["messages"][0]["content"] == R._WINDOW_QUESTION_SYSTEM)
 
 
 def _says(*words):
@@ -153,19 +173,23 @@ def test_a_window_counts_only_with_noras_word_and_an_id_of_the_drawers_shape():
         "Nouvel article : câble réseau 5 m, dans le groupe Câbles",
     ],
 )
-@pytest.mark.parametrize("word", ["fenetre", "fenêtre", "direct"])
-def test_a_turn_the_classifier_keeps_for_the_window_is_noras_with_the_windows_instruction(monkeypatch, message, word):
-    decision = _route(monkeypatch, message, call_llm_fn=_says(word))
+@pytest.mark.parametrize("word", ["fenetre", "direct", "ventes"])
+def test_a_turn_the_window_question_keeps_for_the_window_is_noras_with_the_windows_instruction(monkeypatch, message, word):
+    # //// Neoffice — 16.12.2026: « oui » to the window question (#3783), whatever the classifier asked beside it says
+    decision = _route(monkeypatch, message, call_llm_fn=_window_says("oui", word))
     assert decision["routed"] is False and decision["category"] == "DIRECT" and decision["task_id"] is None
     assert decision["agent_hint"] == _HINT
     assert R._LAST_ROUTE["conv-window"]["pole"] is None, "no pole, so no acknowledgement and no pole's prefix"
-    assert len(_LLM_CALLS) == 1, "the classifier is asked once"
+    assert _questions() == 1, "the window question is asked once"
 
 
 @pytest.mark.parametrize("pole", ["ventes", "compta", "projet"])
 def test_the_work_of_a_pole_asked_from_a_window_goes_to_its_pole(monkeypatch, pole):
-    decision = _route(monkeypatch, "Prépare une facture pour la cliente Dupont", call_llm_fn=_says(pole))
-    assert decision["category"] == pole
+    # //// Neoffice — 16.12.2026: « non » to the window question, then the classifier's word; a message its keywords do not take
+    message = "Combien de notes de crédit avons-nous émises en février ?"
+    assert R._fast_path(message, None) is None
+    decision = _route(monkeypatch, message, call_llm_fn=_window_says("non", pole))
+    assert decision["category"] == pole and _questions() == 1
     assert "window of the desk" not in json.dumps(decision), "a pole's turn carries no instruction of the window"
 
 
@@ -297,20 +321,24 @@ def test_a_request_for_help_from_a_window_still_goes_to_support(monkeypatch):
 def test_a_request_to_fill_the_window_that_nora_reads_as_help_stays_hers_when_the_model_chose_the_window(monkeypatch):
     # « Aidez-moi à remplir ce devis » is what the button « Remplir avec Nora » of a new quotation sends: nora reads it as help
     # (help_request "ask") and the model answers « fenetre ». It went to the support pole, 3 turns of 3 on osiris (28.11, #3430).
-    for word in ("fenetre", "fenêtre", "window"):
-        decision = _route(monkeypatch, "Aidez-moi à remplir ce devis.", call_llm_fn=_says(word), help_request="ask")
+    # //// Neoffice — 16.12.2026: the window chosen is the window question's « oui » (#3783), whatever the classifier says
+    for word in ("fenetre", "direct", "support"):
+        decision = _route(monkeypatch, "Aidez-moi à remplir ce devis.", call_llm_fn=_window_says("oui", word), help_request="ask")
         assert decision["category"] == "DIRECT" and decision["agent_hint"] == _HINT, word
 
 
 def test_a_how_to_the_model_did_not_choose_the_window_for_still_goes_to_support(monkeypatch):
-    # #1174: a help request is never left to the orchestrator alone. The model's own « fenetre » is the only word that keeps it hers.
+    # #1174: a help request is never left to the orchestrator alone. The model's choice of the window is the only word that keeps it
+    # hers.
+    # //// Neoffice — 16.12.2026: the window question's « non » (#3783), then whatever the classifier says
     for word in ("direct", "aucun", "none"):
-        decision = _route(monkeypatch, "Comment je crée un client ?", call_llm_fn=_says(word), help_request="ask")
+        decision = _route(monkeypatch, "Comment je crée un client ?", call_llm_fn=_window_says("non", word), help_request="ask")
         assert decision["category"] == "support", word
 
 
 def test_a_help_request_the_model_names_a_pole_for_goes_to_that_pole_even_from_a_window(monkeypatch):
-    decision = _route(monkeypatch, "Comment faire une facture ?", call_llm_fn=_says("ventes"), help_request="ask")
+    # //// Neoffice — 16.12.2026: « non » to the window question (#3783), then the classifier's pole
+    decision = _route(monkeypatch, "Comment faire une facture ?", call_llm_fn=_window_says("non", "ventes"), help_request="ask")
     assert decision["category"] == "ventes"
 
 
@@ -320,9 +348,10 @@ def test_the_choice_of_the_window_is_a_plain_direct_to_everything_that_compares_
 
 
 def test_a_name_typed_alone_is_a_value_to_fill_and_stays_hers(monkeypatch):
-    decision = _route(monkeypatch, "Dupont", call_llm_fn=_says("fenetre"))
+    # //// Neoffice — 16.12.2026: the window question's « oui » (#3783), asked once, never again as a bare name
+    decision = _route(monkeypatch, "Dupont", call_llm_fn=_window_says("oui", "ventes"))
     assert decision["category"] == "DIRECT" and decision["agent_hint"] == _HINT
-    assert len(_LLM_CALLS) == 1, "asked once with the window's choice, never again as a bare name"
+    assert _questions() == 1, "asked once with the window's question, never again as a bare name"
 
 
 # ── the classifier's side (plan 154) ───────────────────────────────────────────────────────────────────────────────────
@@ -339,8 +368,9 @@ def _asked(message, **kw):
 def test_without_a_window_the_prompt_is_the_one_of_before_byte_for_byte():
     message = "Combien de chaises en stock ?"
     answer, messages = _asked(message)
+    # //// Neoffice — 16.12.2026: and the rules of #3766, read as on at every site with no key (rule N4 of the Nora chantier)
     assert messages == [
-        {"role": "system", "content": R._with_router_law(R._CLASSIFIER_SYSTEM)},
+        {"role": "system", "content": R._with_router_rules(R._with_router_law(R._CLASSIFIER_SYSTEM))},
         {"role": "user", "content": message},
     ]
     answer, messages = _asked(message, prior={"msg": "Fais une facture", "pole": "compta"})
@@ -348,46 +378,21 @@ def test_without_a_window_the_prompt_is_the_one_of_before_byte_for_byte():
         "[Contexte conversation — message précédent : « Fais une facture » → pôle « compta ». Si ce nouveau message est une "
         "suite/précision de ce qui précède, garde le pôle « compta ».]\n" + message
     )
-    assert messages[0]["content"] == R._with_router_law(R._CLASSIFIER_SYSTEM)
+    assert messages[0]["content"] == R._with_router_rules(R._with_router_law(R._CLASSIFIER_SYSTEM))  # //// Neoffice — 16.12.2026
 
 
-def test_with_a_window_the_model_is_told_the_window_and_the_choice_and_the_system_prompt_is_unchanged():
-    message = "Remplis le nom : Dupont SA"
-    answer, messages = _asked(message, window="Nouveau client", word="fenetre")
-    assert answer == "DIRECT"
-    assert messages[0]["content"] == R._CLASSIFIER_SYSTEM
-    assert messages[1]["content"] == R._window_choice_line("Nouveau client") + "\n" + message
-    assert "« Nouveau client »" in messages[1]["content"] and "« fenetre »" in messages[1]["content"]
-    _, untitled = _asked(message, window="")
-    assert "«  »" not in untitled[1]["content"] and "bureau." in untitled[1]["content"]
-
-
-def test_a_pole_a_recurring_request_and_a_direct_answer_are_read_as_anywhere_with_a_window():
-    for word, expected in (("ventes", "ventes"), ("recurrent", "recurrent"), ("direct", "DIRECT"), ("fenetre", "DIRECT"),
-                           ("fenêtre", "DIRECT"), ("n'importe quoi", "DIRECT")):
-        assert _asked("Prépare quelque chose", window="Nouveau client", word=word)[0] == expected, word
-    # and « fenetre » is no answer at all where there is no window
-    assert _asked("Prépare quelque chose", word="fenetre")[0] == "DIRECT"
-    assert R._WINDOW_CHOICE_WORDS and all(w not in R.POLES for w in R._WINDOW_CHOICE_WORDS)
-
-
-def test_the_keyword_fast_path_is_not_used_for_a_turn_from_a_window_but_still_is_elsewhere():
+# //// Neoffice — 16.12.2026: the tests of what the classifier is told for a turn from a window (the window's choice line, its
+# //// « fenetre », the reminder naming it) are deleted: that path ran only with the window question off, which no site has since
+# //// 16.12.2026 (#3783, no key, rule N4 of the Nora chantier). What a turn from a window asks: test_nora_chat_router_window_question.py.
+def test_the_keyword_fast_path_answers_without_a_window_and_a_turn_from_a_window_asks_its_question():
     message = "Prépare une facture pour la cliente Dupont"
     assert R._fast_path(message, None) in R.POLES, "the keywords alone would send it to a pole"
     _LLM_CALLS.clear()
     assert R.classify(message, call_llm_fn=_no_llm, main_runtime=None) in R.POLES
     assert _LLM_CALLS == [], "without a window the keywords answer, no model call"
-    answer, messages = _asked(message, window="Rappel de paiement", word="fenetre")
-    assert answer == "DIRECT" and messages is not None, "from a window the model is asked"
-
-
-def test_the_reminder_after_an_empty_answer_names_the_window_choice_only_with_a_window():
     _LLM_CALLS.clear()
-    R.classify("Prépare quelque chose", call_llm_fn=_says("", "ventes"), main_runtime=None, window="Nouveau client")
-    assert _LLM_CALLS[1]["messages"][1]["content"].rstrip().endswith("direct, fenetre.]")
-    _LLM_CALLS.clear()
-    R.classify("Prépare quelque chose", call_llm_fn=_says("", "ventes"), main_runtime=None)
-    assert _LLM_CALLS[1]["messages"][1]["content"].rstrip().endswith("direct.]")
+    answer = R.classify(message, call_llm_fn=_window_says("oui", "ventes"), main_runtime=None, window="Rappel de paiement")
+    assert answer == "DIRECT" and _questions() == 1, "from a window the window question is asked"  # //// Neoffice — 16.12.2026
 
 
 def test_the_title_the_classifier_sees_is_cleaned_cut_and_only_a_valid_windows():

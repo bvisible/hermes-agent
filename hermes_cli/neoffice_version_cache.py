@@ -5,8 +5,9 @@ Every session of a pole runs in a NEW interpreter, and ``hermes_cli.version_info
 about 0.35 s on a large clone) only to name the User-Agent of its first request. With this cache switched on, the value of the last
 walk is read back for the price of ONE git call (``rev-parse HEAD``, the check the install stamp reader makes too).
 
-Off by default and per process: nothing here runs until ``enable()`` is called, which a worker does when its profile says
-``neoffice: {version_cache: true}`` (our sync writes that only where a site key is on). Off, ``read`` and ``write`` return at once.
+Per process: nothing here runs until ``enable()`` is called, which every worker does at its start since 16.12.2026 (no feature
+key, rule N4 of the Nora chantier; agent/managed_worker.py apply_startup_settings). In a process that never calls it (the owner,
+the command line), ``read`` and ``write`` return at once.
 
 What makes a cached value wrong is refused, never served: the file must be the schema this code writes; its fields must be EXACTLY those
 of ``VersionInfo`` (an upstream change of the dataclass is a miss, not a guess); its commit must be the checkout's HEAD now; it is never

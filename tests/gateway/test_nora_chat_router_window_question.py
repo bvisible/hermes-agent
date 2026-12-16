@@ -3,10 +3,10 @@
 //// Neoffice — added file (no upstream equivalent).
 With the window's choice line in the classifier, Qwen4-35B-A3B chose by the words of the request: the window's own tasks and
 durations went to projet. The frontier is Jérémy's (05.12.2026): the window keeps what is answered with it and the knowledge of the
-trade; what must read other data of the company goes to its pole. Where `neoffice: {router_window_question: true}` is in the
-specialists' config.yaml (written by the sync from the site key hermes_router_window_question), the router asks « oui » or « non »
-and runs the classifier of a turn without a window at the same time. Rule N4 of the Nora chantier: with the key off, or for a turn
-without a window, the prompt and the call are those of before, to the byte. All names are invented.
+trade; what must read other data of the company goes to its pole. For every turn from a window, since 16.12.2026 with no feature
+key (rule N4 of the Nora chantier), the router asks « oui » or « non » and runs the classifier of a turn without a window and the
+question of two things (#3896, test_nora_chat_router_window_both.py) at the same time. For a turn without a window, no question is
+asked. All names are invented.
 """
 
 import concurrent.futures
@@ -36,27 +36,25 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def key_on(home, extra=""):
-    (home / "profiles" / "compta" / "config.yaml").write_text(
-        f"neoffice:\n  router_window_question: true\n{extra}", encoding="utf-8"
-    )
-
-
 REQUEST = contextvars.ContextVar("request", default=None)
 
 
 def model(question, classifier, *, question_takes=0.0, classifier_takes=0.0):
-    """A model that answers the closed question with ``question`` and the classifier with ``classifier``; an Exception is raised.
+    """A model that answers the closed question with ``question``, the classifier with ``classifier`` and the question of two
+    things « non » (#3896); an Exception is raised.
 
-    The two calls run in two threads: each call is recorded, under a lock, with what it was and the request it saw."""
+    The calls run in threads of their own: each call is recorded, under a lock, with what it was and the request it saw."""
     calls, lock = [], threading.Lock()
 
     def call(**kwargs):
-        asked = kwargs["messages"][0]["content"] == router._WINDOW_QUESTION_SYSTEM
+        system = kwargs["messages"][0]["content"]
+        asked = system == router._WINDOW_QUESTION_SYSTEM
+        # //// Neoffice — 16.12.2026: the question of two things is asked beside it at every site (no key, rule N4)
+        kind = "question" if asked else "both" if system == router._WINDOW_BOTH_SYSTEM else "classifier"
         with lock:
-            calls.append(("question" if asked else "classifier", {**kwargs, "seen": REQUEST.get()}))
-        time.sleep(question_takes if asked else classifier_takes)
-        answer = question if asked else classifier
+            calls.append((kind, {**kwargs, "seen": REQUEST.get()}))
+        time.sleep(question_takes if asked else classifier_takes if kind == "classifier" else 0.0)
+        answer = {"question": question, "both": "non", "classifier": classifier}[kind]
         if isinstance(answer, Exception):
             raise answer
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
@@ -68,43 +66,34 @@ def of(calls, kind):
     return [{k: v for k, v in kwargs.items() if k != "seen"} for what, kwargs in calls if what == kind]
 
 
-@pytest.mark.parametrize(
-    "keys", ["", "neoffice:\n  router_rules: true\n", "neoffice:\n  router_rules: true\n  router_think: true\n"]
-)  # none, then the keys of osiris and of the hub's listed instances
-def test_key_off_a_window_turn_is_the_call_of_before(home, keys):
-    if keys:
-        (home / "profiles" / "compta" / "config.yaml").write_text(keys, encoding="utf-8")
+# //// Neoffice — 16.12.2026: the window question with no key (rule N4); the tests of the key off and of its reader are deleted, this
+# //// one says the new fact: a key written false, an unreadable profile or no Hermes home at all, a turn from a window is asked.
+def test_a_key_false_an_unreadable_profile_or_no_home_still_ask_the_question(home, monkeypatch):
+    (home / "profiles" / "compta" / "config.yaml").write_text("neoffice:\n  router_window_question: false\n", encoding="utf-8")
+    (home / "profiles" / "rh" / "config.yaml").write_text("neoffice: [router_window_question\n", encoding="utf-8")
     call, calls = model("oui", "projet")
     said = router.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE)
-    assert said == "projet"
-    assert of(calls, "question") == []
-    assert of(calls, "classifier") == [
-        {
-            "task": "nora_chat_routing",
-            "messages": [
-                {"role": "system", "content": router._CLASSIFIER_SYSTEM},
-                {"role": "user", "content": router._window_choice_line(TITLE) + "\n" + TASKS},
-            ],
-            "max_tokens": 8,
-            "temperature": 0.0,
-            "timeout": 8.0,
-            "main_runtime": None,
-        }
+    assert isinstance(said, router._WindowChoice) and len(of(calls, "question")) == 1
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: (_ for _ in ()).throw(RuntimeError("no home")))
+    call, calls = model("oui", "projet")
+    said = router.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE)
+    assert isinstance(said, router._WindowChoice) and len(of(calls, "question")) == 1
+
+
+# //// Neoffice — 16.12.2026: the window question has no key, and a turn without a window still asks it nothing: one call, the
+# //// classifier, with the law and the rules of #3766 that no key turns on any more (rule N4 of the Nora chantier).
+def test_a_turn_without_a_window_asks_no_question_and_its_classifier_has_the_rules(home):
+    call, calls = model("oui", "ventes")
+    assert router.classify(STOCK, call_llm_fn=call, main_runtime=None) == "ventes"
+    assert of(calls, "question") == [] and of(calls, "both") == []
+    (classified,) = of(calls, "classifier")
+    assert classified["messages"] == [
+        {"role": "system", "content": router._with_router_rules(router._with_router_law(router._CLASSIFIER_SYSTEM))},
+        {"role": "user", "content": STOCK},
     ]
 
 
-def test_key_on_a_turn_without_a_window_is_unchanged(home):
-    call, before = model("oui", "ventes")
-    assert router.classify(STOCK, call_llm_fn=call, main_runtime=None) == "ventes"
-    key_on(home)
-    router._router_flags_seen.clear()
-    call, after = model("oui", "ventes")
-    assert router.classify(STOCK, call_llm_fn=call, main_runtime=None) == "ventes"
-    assert of(after, "classifier") == of(before, "classifier") and of(after, "question") == []
-
-
 def test_oui_keeps_the_turn_at_the_window(home):
-    key_on(home)
     call, calls = model("oui", "projet")
     said = router.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE)
     assert said == "DIRECT" and isinstance(said, router._WindowChoice)
@@ -114,27 +103,24 @@ def test_oui_keeps_the_turn_at_the_window(home):
 
 
 def test_non_takes_the_word_of_a_turn_without_a_window(home):
-    key_on(home)
     call, calls = model("non", "analyse")
     said = router.classify(STOCK, call_llm_fn=call, main_runtime=None, window=TITLE)
     assert said == "analyse" and not isinstance(said, router._WindowChoice)
     (classified,) = of(calls, "classifier")
     assert classified["messages"] == [
-        {"role": "system", "content": router._classifier_system(False, False)},
+        {"role": "system", "content": router._classifier_system()},  # //// Neoffice — 16.12.2026: no `lead`, no `window` any more
         {"role": "user", "content": STOCK},
     ], "the classifier of a turn without a window: no window line"
 
 
 @pytest.mark.parametrize("answer", ["peut-être", "", "ouioui", "fenetre", RuntimeError("box down")])
 def test_an_unreadable_or_failed_question_falls_back_to_direct(home, answer):
-    key_on(home)
     call, _ = model(answer, "projet")
     said = router.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE)
     assert said == "DIRECT" and not isinstance(said, router._WindowChoice)
 
 
 def test_oui_does_not_wait_for_the_classifier(home):
-    key_on(home)
     call, _ = model("oui", "projet", classifier_takes=1.5)
     started = time.monotonic()
     said = router.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE)
@@ -143,7 +129,6 @@ def test_oui_does_not_wait_for_the_classifier(home):
 
 
 def test_the_two_calls_run_at_the_same_time(home):
-    key_on(home)
     call, calls = model("non", "analyse", question_takes=0.8, classifier_takes=0.8)
     started = time.monotonic()
     assert router.classify(STOCK, call_llm_fn=call, main_runtime=None, window=TITLE) == "analyse"
@@ -152,7 +137,6 @@ def test_the_two_calls_run_at_the_same_time(home):
 
 
 def test_a_failed_question_does_not_wait_for_the_classifier(home):
-    key_on(home)
     call, _ = model(RuntimeError("box down"), "projet", classifier_takes=1.5)
     started = time.monotonic()
     assert router.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE) == "DIRECT"
@@ -160,7 +144,6 @@ def test_a_failed_question_does_not_wait_for_the_classifier(home):
 
 
 def test_a_question_that_hangs_is_cut_at_its_timeout(home):
-    key_on(home)
     call, _ = model("oui", "projet", question_takes=4.0)
     started = time.monotonic()
     said = router.classify(TASKS, call_llm_fn=call, main_runtime=None, window=TITLE, timeout=0.2)
@@ -169,7 +152,6 @@ def test_a_question_that_hangs_is_cut_at_its_timeout(home):
 
 
 def test_non_then_a_failed_classifier_is_direct_never_the_pole_of_the_turn_before(home):
-    key_on(home)
     call, _ = model("non", RuntimeError("busy"))
     prior = {"msg": "Combien de factures ouvertes ?", "pole": "compta"}
     said = router.classify(STOCK, call_llm_fn=call, main_runtime=None, window=TITLE, prior=prior)
@@ -197,18 +179,17 @@ def test_nothing_raises_out_of_the_pool(home, monkeypatch):
 
 
 def test_both_calls_see_the_callers_context(home):
-    key_on(home)
     call, calls = model("non", "projet")
     token = REQUEST.set("req-0042")
     try:
         router.classify(STOCK, call_llm_fn=call, main_runtime=None, window=TITLE)
     finally:
         REQUEST.reset(token)
-    assert sorted(kwargs["seen"] for _, kwargs in calls) == ["req-0042", "req-0042"]
+    # //// Neoffice — 16.12.2026: three calls, the question of two things is asked at every site (no key, rule N4)
+    assert sorted(kwargs["seen"] for _, kwargs in calls) == ["req-0042"] * 3
 
 
 def test_the_previous_turn_reaches_both_calls(home):
-    key_on(home)
     call, calls = model("non", "projet")
     prior = {"msg": "Ouvre le chantier de la cure", "pole": "projet"}
     router.classify(STOCK, call_llm_fn=call, main_runtime=None, window=TITLE, prior=prior)
@@ -225,11 +206,3 @@ def test_the_previous_turn_reaches_both_calls(home):
 )
 def test_the_verdict_is_read_on_the_first_word_only(raw, verdict):
     assert router._window_question_verdict(raw) is verdict
-
-
-@pytest.mark.parametrize("value", ["1", "'true'", "'yes'", '"on"'])
-def test_only_the_boolean_true_switches_it_on(home, value):
-    (home / "profiles" / "rh" / "config.yaml").write_text(
-        f"neoffice:\n  router_window_question: {value}\n", encoding="utf-8"
-    )
-    assert router._router_flag(router._ROUTER_WINDOW_QUESTION_FLAG) is False

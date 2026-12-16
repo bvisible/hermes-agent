@@ -5,7 +5,8 @@
 the person's « oui » went 'direct' too (an empty promise, nothing written). Named under the restaurant, the first turn is the router's, the
 question stays the pole's and the yes reaches it. Rule N4 of the Nora chantier: nothing changes at a client without its key. The sync lists the tool
 among the restaurant pole's loaded tools only where the site key nora_resto_room_charge is on, so the router reads that: with the tool absent,
-or the profile unreadable, the prompt is `_CLASSIFIER_SYSTEM` with the law of work (no key) to the byte.
+or the profile unreadable, the prompt is `_CLASSIFIER_SYSTEM` with the law of work and the rules of #3766 (neither has a key) to the
+byte.
 """
 
 from types import SimpleNamespace
@@ -31,7 +32,8 @@ def profile(home, text):
 
 def law():
     """The prompt of a turn without a window and without the room charge: the law of work (15.12.2026) has no key."""
-    return router._with_router_law(router._CLASSIFIER_SYSTEM)
+    # //// Neoffice — 16.12.2026: and the rules of #3766, read as on at every site with no key (rule N4 of the Nora chantier)
+    return router._with_router_rules(router._with_router_law(router._CLASSIFIER_SYSTEM))
 
 
 def test_the_anchor_is_in_the_prompt_once_and_after_the_restaurant_lines():

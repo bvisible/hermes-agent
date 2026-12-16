@@ -289,28 +289,15 @@ def outbox_dir(home, execution_id):
     return Path(home) / 'worker-outboxes' / name
 
 
-# //// Neoffice — #3081: the settings of a worker's start that our sync writes into the profile's `neoffice:` section, each only where a
-# //// site key is on (configs/startup_keys.py of the devops repository). Anything but the boolean True is off, and a `neoffice` that is not
-# //// a mapping is off, never an error: the section belongs to no upstream code.
-def neoffice_flag_on(config, name):
-    section = config.get('neoffice') if isinstance(config, dict) else None
-    return isinstance(section, dict) and section.get(name) is True
-
-
-def session_read_memo_on(config):
-    return neoffice_flag_on(config, 'session_read_memo')
-
-
-def version_cache_on(config):
-    return neoffice_flag_on(config, 'version_cache')
-
-
-def apply_startup_settings(store, config):
-    """Turn on, for this worker process, what the profile's config asks: the session read memo and the version cache."""
-    store.read_memo_enabled = session_read_memo_on(config)
-    if version_cache_on(config):
-        from hermes_cli import neoffice_version_cache
-        neoffice_version_cache.enable()
+# //// Neoffice — #3081: the settings of a worker's start, the session read memo and the version cache. Read as on at every site since
+# //// 16.12.2026, with no feature key (rule N4 of the Nora chantier): the profile's `neoffice:` section is no longer read for them.
+# //// Measured: paired benches, a start 0.75 s (memo) and 0.82 s (cache) shorter (23.11); the 481 real requests routed, 476 with the start
+# //// and router flags on against 463 off. The profile's config, read here only for these two, is no longer read here.
+def apply_startup_settings(store):
+    """Turn on, for this worker process, the session read memo and the version cache."""
+    store.read_memo_enabled = True
+    from hermes_cli import neoffice_version_cache
+    neoffice_version_cache.enable()
 # //// END Neoffice ////
 
 
@@ -373,7 +360,7 @@ def execute(frame, channel):
     # Store construction binds the delegation ledger before tool discovery.
     from gateway.session_policy import restore_policy, policy_scope, register_worker_hooks
     policy = restore_policy(frame['policy'])
-    apply_startup_settings(store, policy.config())  # //// Neoffice — #3081, see apply_startup_settings
+    apply_startup_settings(store)  # //// Neoffice — #3081, see apply_startup_settings (16.12.2026: no config read for it)
     register_worker_hooks(policy)
     discover_profile_mcp(policy)
     from run_agent import AIAgent

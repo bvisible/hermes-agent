@@ -594,7 +594,7 @@ async def _spawn_registered_worker(authority, ref, row):
         from gateway.session_managed_worker_log import worker_log_path
         log_path = worker_log_path(authority.profile_id)
         # //// Neoffice — #3574: the interpreter the chat router launched for this profile, when it was started with this very
-        # //// argv, cwd, env and stderr mode (gateway/neoffice_worker_head_start.py); None (always, with the flag off) = spawn as before.
+        # //// argv, cwd, env and stderr mode (gateway/neoffice_worker_head_start.py; no key since 16.12.2026); None = spawn as before.
         try:
             from gateway.neoffice_worker_head_start import take as _take_head_start
             process = _take_head_start(authority.profile_id, [sys.executable, '-m', 'agent.managed_worker'], cwd, env,

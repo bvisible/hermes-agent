@@ -7,8 +7,8 @@ router waits for the fast path, creates the task, and the dispatcher and the wor
 median on the night bench of 30.11 (p10 0.29 s, p90 1.21 s). Launched at the router's choice, the interpreter does that import
 meanwhile. Chosen on 01.12 over a permanent spare per pole (#870, refused 10.11): one launch per turn, nothing kept running.
 
-Where the pole's config says ``neoffice: {worker_head_start: true}`` (site key ``hermes_worker_head_start``, written by the devops
-sync, off by default):
+At every site since 16.12.2026, with no feature key (rule N4 of the Nora chantier: the pole's config is no longer read for
+``neoffice: {worker_head_start: true}``; measured, the rh pole's worker launched in 0.045 s, #3574):
   * ``launch(pole)``: the router has picked the pole. The interpreter is started exactly as the owner starts a worker (same argv,
     cwd, environment, pipes and session) plus ``HERMES_MANAGED_WORKER_PRELOAD=1``, which it removes at once: it imports third-party
     SDKs only (never a module of this tree before its adoption, the upstream rule), says hello and waits for its bootstrap frame. One
@@ -18,11 +18,11 @@ sync, off by default):
     as before. The owner's identity check of the hello (pid, birth, descent from the handle) is unchanged.
   * ``discard(pole)``: the fast path answered this turn. A launch nobody takes is also closed LIFETIME_S after it started; a launch
     the owner took is never closed here: it is the task's worker.
-Neither ``take`` nor ``discard`` ever raises, and with nothing launched (always so when off) both return before any work.
+Neither ``take`` nor ``discard`` ever raises, and with nothing launched both return before any work.
 A launch thrown away leaves nothing: it is closed with the owner's own closing of a worker (group terminated, waited, killed), it never
 creates a task, and it writes nothing (it has no bootstrap, and its stderr reaches the profile's log only once an owner takes it).
 The closing runs on a thread of its own (it may wait seconds): never on the router's request nor on the owner's event loop.
-Off, ``launch`` returns before reading anything else and ``take`` finds nothing: the owner spawns exactly as before.
+A launch that fails, or a ``take`` that finds nothing that matches: the owner spawns exactly as before.
 """
 import hashlib
 import json
@@ -36,14 +36,14 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-FLAG = "worker_head_start"
+# //// Neoffice — 16.12.2026: FLAG is deleted: the head start runs at every site with no feature key (rule N4 of the Nora chantier).
 PRELOAD_ENV = "HERMES_MANAGED_WORKER_PRELOAD"
 LIFETIME_S = 20.0
 WORKER_ARGV = ("-m", "agent.managed_worker")
 
 _lock = threading.Lock()
 _launched = {}  # resolved profile home -> _Launch
-_config_cache = {}  # config.yaml path -> ((mtime_ns, size), flag)
+# //// Neoffice — 16.12.2026: _config_cache, the memo of the config files read by flag_on, is deleted with it (no key, rule N4)
 
 
 class _Launch:
@@ -57,26 +57,8 @@ def _key(home):
     return str(Path(str(home)).resolve())
 
 
-def flag_on(home):
-    """True when the pole's config.yaml says ``neoffice: {worker_head_start: true}`` (the boolean True only); read again on change."""
-    path = Path(str(home)) / "config.yaml"
-    try:
-        stat = path.stat()
-        stamp = (stat.st_mtime_ns, stat.st_size)
-        cached = _config_cache.get(str(path))
-        if cached and cached[0] == stamp:
-            return cached[1]
-        import yaml
-        with open(path, encoding="utf-8") as handle:
-            config = yaml.safe_load(handle)
-    except Exception:  # no readable config: off
-        return False
-    section = config.get("neoffice") if isinstance(config, dict) else None
-    on = isinstance(section, dict) and section.get(FLAG) is True
-    _config_cache[str(path)] = (stamp, on)
-    return on
-
-
+# //// Neoffice — 16.12.2026: flag_on, the reader of ``neoffice: {worker_head_start: true}`` in the pole's config.yaml, is deleted
+# //// (no key, rule N4 of the Nora chantier).
 def spec_of(argv, cwd, env, stderr_piped):
     """The digest of what a spawn is: argv, cwd, the environment (the process's own when None) and the stderr mode."""
     environ = dict(os.environ) if env is None else dict(env)
@@ -102,13 +84,12 @@ def _owner_spawn_spec(home):
 
 
 def launch(pole):
-    """The router has picked ``pole``: start its worker interpreter now, when the pole's flag is on and none is running for it.
+    """The router has picked ``pole``: start its worker interpreter now, when none is running for it.
     Never raises; its log line says how long it held the router's request."""
     begun = time.monotonic()
     try:
         home = _pole_home(pole)
-        if not flag_on(home):
-            return None
+        # //// Neoffice — 16.12.2026: no flag read here any more (rule N4): every pole the router picks is launched
         key = _key(home)
         with _lock:
             current = _launched.get(key)
@@ -146,7 +127,7 @@ def launch(pole):
 def take(profile_id, argv, cwd, env, stderr_piped):
     """The owner is spawning a worker for ``profile_id``: the launched process when it matches, else None (and it is closed).
     Never raises: whatever goes wrong here, the owner spawns as before."""
-    if not _launched:  # nothing launched (always so when off): no lock taken, no path resolved on the owner's loop
+    if not _launched:  # //// Neoffice — nothing launched (no key since 16.12.2026): no lock taken, no path resolved on the owner's loop
         return None
     try:
         return _take(profile_id, argv, cwd, env, stderr_piped)
@@ -173,7 +154,7 @@ def _take(profile_id, argv, cwd, env, stderr_piped):
 def discard(pole):
     """The fast path answered: close the launch of ``pole`` if there is one.
     Never raises: the answer is given already, and an error out of here would make the webhook answer a second time."""
-    if not _launched:  # nothing launched (always so when off)
+    if not _launched:  # //// Neoffice — nothing launched (no key since 16.12.2026)
         return
     try:
         _discard(pole)

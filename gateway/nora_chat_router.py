@@ -3467,21 +3467,10 @@ def _window_of(page_context: Optional[dict]) -> Optional[dict]:
     return {"id": window_id}
 
 
-# //// Neoffice — Nora's line in a window (neoffice-maintenance#3601, 01.12.2026). Where the site's key `nora_window_line` is on
-# //// as well, nora adds `line_key` beside `window_key` (nora.api.chat._with_window_key; a word no page writes). The classifier
-# //// then gets the window's choice line v2: a question about what the window takes in (its client, its object, the work it
-# //// prepares: tasks, duration, material) is « fenetre » too. With the line of before, « Quelles tâches ajouter pour ce service
-# //// annuel ? » and « Combien de temps prévoir ? » went to the projet pole, which cannot see the window (osiris, 01.12: 7
-# //// questions and 4 controls, 8 of 11 as expected with v1, 11 of 11 with v2). Without `line_key` the prompt is the one of
-# //// before, byte for byte (tests/gateway/test_nora_chat_router_window_line.py).
-_LINE_KEY = "nora_window_line"
-
-
-def _window_line_of(page_context: Optional[dict]) -> bool:
-    """True for a turn from a window (_window_of) whose context nora marked with `line_key`; False anywhere else."""
-    return _window_of(page_context) is not None and page_context.get("line_key") == _LINE_KEY
-
-
+# //// Neoffice — 16.12.2026: Nora's line in a window (#3601, key nora_window_line: _LINE_KEY, _window_line_of, the choice line
+# //// v2) is deleted. It reached the classifier only on the path of a turn from a window without the window question; that
+# //// question (#3783) is read as on at every site since 16.12.2026 with no feature key (rule N4 of the Nora chantier) and
+# //// decides every turn from a window, so the line never ran.
 _WINDOW_HINT = (
     "[Route: the person writes from the drawer that opens beside a window of the desk. Filling that window in, or answering "
     "about it, is YOURS, with the two tools of the window and the rule of the line « The person opened you from a window » "
@@ -3490,21 +3479,16 @@ _WINDOW_HINT = (
 )
 # //// END Neoffice ////
 
-# //// Neoffice — the classifier is asked again about a turn from a window (neoffice-maintenance#3430, plan 154 of the vault,
-# //// 28.11.2026). Keeping the whole turn for the orchestrator (plan 150) filled the windows, but the orchestrator, handed the work
-# //// of a pole, declined it, failed or filled the window instead: the invoice and the hours were lost, the reminder went to its
-# //// pole by a detour (G6 of the replay). The classifier knows the poles: it gets the turn back with one choice more, « fenetre »,
-# //// offered only where the two exact facts of _window_of hold; « fenetre » is the turn's own path (DIRECT with the window's
-# //// instruction), any pole is that pole as anywhere. The window's title goes to the classifier alone, cleaned (it is the page's
-# //// word), never to the agent. The keyword fast path (_fast_path) is not used for such a turn: « prépare un rappel de paiement »
-# //// is a pole's work from a customer's window and the window's own values from the reminder's. Without a window the prompt, the
-# //// fast path and the failure fallback are those of before, byte for byte (tests/gateway/test_nora_chat_router_window.py).
-_WINDOW_CHOICE_WORDS = ("fenetre", "fenêtre", "window")
+# //// Neoffice — 16.12.2026: the classifier's own « fenetre » for a turn from a window (#3430, plan 154, 28.11.2026) is deleted
+# //// with _WINDOW_CHOICE_WORDS: every turn from a window is decided by the window question of #3783, read as on at every site
+# //// since 16.12.2026 (no feature key, rule N4 of the Nora chantier). The classifier asked beside it is the one of a turn
+# //// without a window.
 
 
-# //// Neoffice — « DIRECT », when the model's own word was « fenetre » for a turn from a window (#3430, 28.11): the window's path by
-# //// the model's choice, not a classifier that failed or said « direct ». A plain « DIRECT » to everything that compares or looks it
-# //// up; only the help rule below reads the difference (« Aidez-moi à remplir ce devis » is a request to fill, not a how-to).
+# //// Neoffice — « DIRECT », when the model chose the window for a turn from a window (#3430, 28.11; since 16.12.2026 the « oui » of
+# //// the window question, #3783): the window's path by the model's choice, not a classifier that failed or said « direct ». A plain
+# //// « DIRECT » to everything that compares or looks it up; only the help rule below reads the difference (« Aidez-moi à remplir ce
+# //// devis » is a request to fill, not a how-to).
 class _WindowChoice(str):
     pass
 # //// END Neoffice ////
@@ -3521,29 +3505,9 @@ def _window_title(page_context: Optional[dict]) -> str:
     return " ".join(_WINDOW_TITLE_CLEAN_RE.sub(" ", title).split())[:60]
 
 
-def _window_choice_line(title: str, line: bool = False) -> str:
-    """What the classifier is told about a turn from a window, ahead of the message (`line`: see _window_line_of)."""
-    named = f" « {title} »" if title else ""
-    if line:  # //// Neoffice — v2 where nora says its line is on (#3601), see _window_line_of
-        return (
-            f"[La personne écrit depuis le tiroir de Nora, ouvert à côté d'une fenêtre de saisie du bureau{named}. "
-            "Pour ce message, un mot de plus est permis : « fenetre ». Réponds « fenetre » si elle te demande de créer, de remplir, "
-            "de compléter ou de corriger CE QUE CETTE FENÊTRE SERT À SAISIR (la fiche ou le document de la fenêtre, même sans dire "
-            "« cette fenêtre »), ou si elle pose une question sur ce que cette fenêtre saisit : son client, son objet, le travail "
-            # //// Neoffice — #3697: no sentence on prices or stock levels here. One was measured (03.12) and removed: it changed
-            # //// none of its cases and sent « Combien de véhicules sont au garage ? » to compta.
-            "qu'elle prépare (ses tâches, sa durée, son matériel), ses champs ou ce qu'il y manque. Si elle te demande un AUTRE "
-            "travail de Neoffice (préparer ou envoyer un autre document, relancer, lire un chiffre de l'entreprise ou des heures), "
-            "réponds par le pôle qui le fait, comme sans fenêtre.]"
-        )
-    return (
-        f"[La personne écrit depuis le tiroir de Nora, ouvert à côté d'une fenêtre de saisie du bureau{named}. "
-        "Pour ce message, un mot de plus est permis : « fenetre ». Réponds « fenetre » si elle te demande de créer, de remplir, "
-        "de compléter ou de corriger CE QUE CETTE FENÊTRE SERT À SAISIR (la fiche ou le document de la fenêtre, même sans dire "
-        "« cette fenêtre »), ou si elle pose une question sur cette fenêtre, ses champs ou ce qu'il y manque. Si elle te demande "
-        "un AUTRE travail de Neoffice (préparer ou envoyer un autre document, relancer, lire un chiffre ou des heures), réponds "
-        "par le pôle qui le fait, comme sans fenêtre.]"
-    )
+# //// Neoffice — 16.12.2026: _window_choice_line (the window's choice line v1, and v2 for nora_window_line) is deleted: it was
+# //// the classifier's line for a turn from a window without the window question, which no site has since that day (#3783,
+# //// no feature key, rule N4 of the Nora chantier).
 # //// END Neoffice ////
 
 
@@ -4278,40 +4242,33 @@ def _resto_holds_the_room_charge() -> bool:
         return False
 
 
-# //// Neoffice — the boundaries of the poles written by action and object, and a short thought before the word, each behind its
-# //// own key (neoffice-maintenance#3766, 03.12.2026). Asked by Jérémy: « corrige le pré-routeur et mesure-le, quitte à avoir un
+# //// Neoffice — the boundaries of the poles written by action and object, and a short thought before the word, each first behind
+# //// its own key (neoffice-maintenance#3766, 03.12.2026). Asked by Jérémy: « corrige le pré-routeur et mesure-le, quitte à avoir un
 # //// call plus complet ». Inkling 2 Mini sent the requests that READ or COUNT invoices (a client's or a supplier's) to ventes,
 # //// a stock level or a share asked in text to analyse, and a question on a company's data to 'direct'. Measured on the 481 real
 # //// requests of the truth set (Olares tools/llm-quality/route_variants_replay.py, temperature 0, three passes each, a pole
 # //// that holds the tool): Qwen3.8-27B 478 -> 480, Inkling 445 -> 468-470, and 476 when it also thinks briefly first (62 tokens
 # //// a call on average). The rules are added to the prompt, never in place of a line of it; their examples are invented, none is
 # //// a request of the truth set. A pole map of the tools (the eager lists) was measured too and left out: it did not help once
-# //// the rules were there, and with the thought it cost 5 requests. Both read from the specialists' config.yaml, as the head
-# //// start does: `neoffice: {router_rules: true}` and `{router_think: true}`, written by the sync of hermes-poc
-# //// (configs/startup_keys.py) from the site keys hermes_router_rules and hermes_router_think. Keys off: the prompt and the
-# //// call of before, to the byte. The thought is for Inkling only: the 27B lost 7 requests with the two-line form of it.
-# //// 04.12.2026: router_think is now a written lead, not the model's thought. The fleet's proxy (olares1, llm-fast-proxy) forces
-# //// enable_thinking=false on every call, so the thought asked by reasoning_config never ran through it. Qwen4-35B-A3B decides
-# //// its word on its first token, by the words of the request (« vide la liste » is an example of resto in this prompt, and it
-# //// answered recurrent); thinking first, it reads the prompt and routes right: what it lacks is a decision, not knowledge. The
-# //// lead gives it that in the answer itself: a few words on what the request wants to do and on what, then « => » and the word,
-# //// read after the last « => ». On the 481 requests, a pole that holds the tool, Qwen4 MLX 4-bit with the rules: 464-467
-# //// without, 476 with the lead (0.62 s a call against 0.32), the same as with its thought (476, 1.23 s); Qwen3.8-27B 480 -> 478,
-# //// so the key stays off where the 27B serves. Not for a turn from a window, like the rules (#3783).
-_ROUTER_RULES_FLAG = "router_rules"
-_ROUTER_THINK_FLAG = "router_think"
+# //// the rules were there, and with the thought it cost 5 requests. Not for a turn from a window (#3783).
+# //// Neoffice — 16.12.2026: the rules are read as on at every site, with no feature key (rule N4 of the Nora chantier): the
+# //// router no longer reads `neoffice: {router_rules: true}` in the specialists' config.yaml. The thought, then a written lead
+# //// before the word (04.12.2026), was the second key, router_think: it is deleted with its code (the lead, the reading of the
+# //// word after « => », its token budget). Measured on the 481 real requests: 477 with the rules alone, 463 with the rules and
+# //// the lead; 476 with the start and router flags on, against 463 off.
 # //// Neoffice — neoffice-maintenance#3783, 05.12.2026: a turn from a window is decided by a closed question, asked beside the classifier
 # //// of a turn without a window. With the window line in the classifier (« un mot de plus est permis : fenetre »), Qwen4-35B-A3B
 # //// chose by the words of the request: the window's tasks and durations went to projet (2 of 10, builds b5 and b7, with and
 # //// without router_rules and router_think; the 27B: 10 of 10). « fenetre » in the system list (4 of 10) and the written lead (6 of
 # //// 10, and the stock and price controls sent to the window) were measured and left out. The frontier is Jérémy's (05.12): the window
-# //// keeps what is answered with it and the knowledge of the trade; what must read other data of the company goes to its pole. Read
-# //// like router_rules, from `neoffice: {router_window_question: true}`, written by the sync from the site key
-# //// hermes_router_window_question. Off, or a turn without a window: the prompt and the call of before, to the byte.
+# //// keeps what is answered with it and the knowledge of the trade; what must read other data of the company goes to its pole. A
+# //// turn without a window: the prompt and the call of before, to the byte.
 # //// The previous turn's context line goes to both calls, as to the classifier (follow-ups f1 and f2 measured, 2 of 2).
 # //// Reviewed 05.12 (independent reader): « oui » no longer waits for the classifier, a failed classifier after « non » falls to
 # //// DIRECT (never the pole of the turn before), and nothing raises out of the pool.
-_ROUTER_WINDOW_QUESTION_FLAG = "router_window_question"
+# //// Neoffice — 16.12.2026: asked for every turn from a window at every site, with no feature key (rule N4 of the Nora chantier):
+# //// `neoffice: {router_window_question: true}` is no longer read. Measured: the window's own work kept at the window 5 of 6
+# //// (1 before), the controls 9 of 9; the 481 real requests, 476 with the start and router flags on against 463 off.
 _WINDOW_QUESTION_SYSTEM = (
     "Tu aides le routeur de Neoffice. La personne écrit depuis le tiroir de Nora, ouvert à côté d'une fenêtre de saisie du bureau. "
     "Réponds « oui » si l'on peut répondre ou agir avec cette seule fenêtre et le savoir du métier : la remplir, la compléter, la "
@@ -4322,16 +4279,16 @@ _WINDOW_QUESTION_SYSTEM = (
 _WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
 # //// Neoffice — neoffice-maintenance#3896, 06.12.2026: a message from a window that asks for the window's work AND a pole's work
 # //// (« remplis la fenêtre … et envoie-leur la facture du mois ») went whole to one pole: the pole cannot see the window and asked
-# //// « laquelle ? », the window's half was lost (osiris, 06.12, the full turn of #3783). Where `neoffice: {router_window_both: true}`
-# //// is written (by the sync, from the site key hermes_router_window_both) and the question above is asked, a second closed
-# //// question is asked at the same time: the same question with a third answer, « deux », for a message that asks for both. The
-# //// model says it (rule N1): no word of the code decides, and only « deux » is read from it. It sees the window's title and the
-# //// message alone, never the line of the turn before: with that line, « Et pour la semaine passée ? » after a pole's turn was read
-# //// as two things. « deux » and a pole from the classifier: the pole gets its task with _WINDOW_BOTH_BODY, then the turn goes on to
-# //// Nora with the window's instruction and _window_both_hint. Any other answer, a failure, or no pole: the routes of the window
+# //// « laquelle ? », the window's half was lost (osiris, 06.12, the full turn of #3783). Where the question above is asked
+# //// (every turn from a window, see below), a second closed question is asked at the same time: the same question with a third
+# //// answer, « deux », for a message that asks for both. The model says it (rule N1): no word of the code decides, and only
+# //// « deux » is read from it. It sees the window's title and the message alone, never the line of the turn before: with that
+# //// line, « Et pour la semaine passée ? » after a pole's turn was read as two things. « deux » and a pole from the classifier:
+# //// the pole gets its task with _WINDOW_BOTH_BODY, then the turn goes on to Nora with the window's instruction and
+# //// _window_both_hint. Any other answer, a failure, or no pole: the routes of the window
 # //// question alone. Measured on osiris, 06.12: the third answer inside the window question moved one-work questions (k10 to the
 # //// window), so the window question is never changed; a plain « two things? oui/non » said « oui » to one-work orders of the
-# //// window (« Ajoute une remarque … », 5 of 53) and to two works of one pole. Off: the calls and routes of before, to the byte (N4).
+# //// window (« Ajoute une remarque … », 5 of 53) and to two works of one pole.
 # //// The pole never gets the whole message (version 5): handed « Remplis la fenêtre … et dis-moi quand nous sommes intervenus »
 # //// with a line telling it to leave the window alone, the projet pole created a project and an activity, and the ventes pole
 # //// rewrote a draft quote for « Mets deux heures dans la durée et … » (osiris, 06.12, the full turn). After « deux » and a pole,
@@ -4352,7 +4309,9 @@ _WINDOW_QUESTION_WORD_RE = re.compile(r"^\W*([a-z]+)")
 # //// Version 10 (the v9 turn): asked to add tasks to a window without a task list, Nora said so, then « le pôle Projets s'en
 # //// chargera », when the pole had the stock question alone; her line now says the pole does nothing else, and what the window cannot
 # //// hold is said undone, never handed to anyone. Only that line changes.
-_ROUTER_WINDOW_BOTH_FLAG = "router_window_both"
+# //// Neoffice — 16.12.2026: asked beside the window question at every site, with no feature key (rule N4 of the Nora chantier):
+# //// `neoffice: {router_window_both: true}` is no longer read. Measured: 10 of 10 splits, the pronoun 18 of 18, the promises
+# //// of work nobody had 1 of 4 before, 0 of 10 after (#3896).
 _WINDOW_BOTH_SYSTEM = _WINDOW_QUESTION_SYSTEM[: _WINDOW_QUESTION_SYSTEM.index("Tu réponds par UN SEUL mot")] + (
     # //// Neoffice — #3896 version 9: « deux » wherever each work stands; window work asked of a pole stays the window's
     "Réponds « deux », et non « oui » ni « non », dès que le message demande un travail de cette fenêtre (la remplir, y choisir le "
@@ -4454,17 +4413,8 @@ def _window_part_of(raw: Optional[str], msg: str) -> Optional[str]:
 
 
 # //// END Neoffice ////
-_ROUTER_LEAD_MAX_TOKENS = 48  # the lead (6 to 15 tokens measured) and the word
-_ROUTER_LEAD = (
-    (
-        "Tu réponds par UN SEUL mot parmi : recurrent, compta, projet, ventes, resto, support, rh, analyse, direct. "
-        "Aucune ponctuation, aucune explication, juste le mot.",
-        "Tu réponds sur UNE ligne : d'abord, en 4 à 10 mots, ce que la demande veut FAIRE et sur QUOI (« créer un devis pour "
-        "un client », « lire le solde d'un compte », « saluer »), puis « => » et UN mot parmi : recurrent, compta, projet, "
-        "ventes, resto, support, rh, analyse, direct. Rien d'autre.",
-    ),
-)
-_ROUTER_LEAD_END = "\n\nFORMAT : une seule ligne « <ce que la demande veut faire, sur quoi> => <mot> »."
+# //// Neoffice — 16.12.2026: the written lead of router_think (its prompt, its end line, its 48 tokens) is deleted with the key:
+# //// 463 of the 481 real requests with the rules and the lead, 477 with the rules alone.
 # (anchor, what is added, "after" or "before" the anchor). Each anchor is in _CLASSIFIER_SYSTEM once (a test holds it); an anchor a
 # later edit of the prompt removed leaves its rule out, never the others, and never an exception.
 _ROUTER_RULES = (
@@ -4518,8 +4468,9 @@ _ROUTER_RULES = (
     # //// a period's result asked in text, a client's dated intervention, the employees of a named company and short follow-ups.
     # //// The examples are invented, never sentences of the truth set. On the 481 requests, a pole that holds the tool:
     # //// Qwen3.8-27B (OpenRouter) 480 with and without these lines; Qwen4 (MLX 4-bit, Mac mini) about 465 with or without them,
-    # //// 476 with them and the written lead of router_think (_ROUTER_LEAD). Two more lines (an e-mail to prepare is support, « un
-    # //// tableau de … » is analyse) were measured and left out: without the lead they sent a period's result to analyse.
+    # //// 476 with them and the written lead of router_think (deleted on 16.12.2026, see above). Two more lines (an e-mail to
+    # //// prepare is support, « un tableau de … » is analyse) were measured and left out: without the lead they sent a period's
+    # //// result to analyse.
     (
         "et les tâches (« quelles tâches sont en retard ? »).",
         " Et une intervention qu'un client demande pour une date (passer, réparer, poser, nettoyer : « il veut qu'on passe "
@@ -4750,11 +4701,11 @@ def _router_flag(flag: str) -> bool:
                 config = yaml.safe_load(path.read_text(encoding="utf-8"))
                 section = config.get("neoffice") if isinstance(config, dict) else None
                 if isinstance(section, dict):
-                    flags = {name: section.get(name) is True for name in (_ROUTER_RULES_FLAG, _ROUTER_THINK_FLAG, _ROUTER_WINDOW_QUESTION_FLAG,
-                                                                         _ROUTER_WINDOW_BOTH_FLAG,
-                                                                         _ROUTER_FLOW_FLAG,
+                    # //// Neoffice — 16.12.2026: router_rules, router_window_question and router_window_both are read as on at every
+                    # //// site and router_think is deleted (rule N4 of the Nora chantier): none of the four is read here any more.
+                    flags = {name: section.get(name) is True for name in (_ROUTER_FLOW_FLAG,
                                                                          _ROUTER_TASKS_BY_AGENT_FLAG,  # //// Neoffice — 14.12: tasks read by Nora
-                                                                         _ROUTER_REMINDERS_BY_AGENT_FLAG)}  # //// Neoffice — #3783, #3896, the flow gate
+                                                                         _ROUTER_REMINDERS_BY_AGENT_FLAG)}  # //// Neoffice — the flow gate
             except Exception:  # unreadable: off for this file
                 flags = {}
             seen = (stamp, flags)
@@ -4783,52 +4734,29 @@ def _with_router_law(text: str) -> str:  # //// Neoffice — 15.12.2026, see _RO
     return _with_anchored_lines(text, _ROUTER_LAW_RULES)
 
 
-def _classifier_answer(raw: str, think: bool) -> str:
-    """The classifier's word: the reply as it came, or with router_think on, what follows a thought left in the text and then the
-    last « => » of the written lead (a reply without one is read whole, as before)."""
-    if think and "</think>" in raw:
-        raw = raw.rsplit("</think>", 1)[1]
-    # //// Neoffice — 04.12.2026: the written lead of router_think, the word after its last « => » (see _ROUTER_LEAD)
-    if think and "=>" in raw:
-        raw = raw.rsplit("=>", 1)[1]
-    return raw.strip().lower()
-
-
-def _with_router_lead(text: str) -> str:
-    """``text`` asking for the written lead before the word (_ROUTER_LEAD); unchanged when its sentence is not there once."""
-    for one_word, lead in _ROUTER_LEAD:
-        if text.count(one_word) != 1:
-            return text
-        text = text.replace(one_word, lead, 1)
-    return text + _ROUTER_LEAD_END
-
-
-def _classifier_system(window: bool = False, lead: bool = False) -> str:  # //// Neoffice — #3783: `window`; `lead`: router_think
+# //// Neoffice — 16.12.2026: _classifier_answer (the word after a thought or after the last « => ») and _with_router_lead are
+# //// deleted with router_think: the reply is read as it was before that key.
+# //// Neoffice — 16.12.2026: `window` deleted (#3783 had it, for the prompt of a turn from a window without the window question,
+# //// which no site has since that day: rule N4); `lead` deleted with router_think.
+def _classifier_system() -> str:
     """The classifier's prompt: `_CLASSIFIER_SYSTEM`, the line of the room charge where the restaurant pole holds that tool, the
-    lines of _ROUTER_LAW_RULES and the rules of _ROUTER_RULES where their key is on, for a turn that does not come from a window
-    (`window` False), and the written lead when `lead` (router_think on, never for a turn from a window)."""
+    lines of _ROUTER_LAW_RULES and the rules of _ROUTER_RULES. A turn from a window is decided by the window question, and the
+    classifier asked beside it is the one of a turn without a window (_route_window_by_question)."""
     text = _CLASSIFIER_SYSTEM
     if _ROOM_CHARGE_ANCHOR in text and _resto_holds_the_room_charge():
         text = text.replace(_ROOM_CHARGE_ANCHOR, _ROOM_CHARGE_LINE + _ROOM_CHARGE_ANCHOR, 1)
-    # //// Neoffice — #3766, see _ROUTER_RULES. Not for a turn from a window (neoffice-maintenance#3783, 04.12.2026): the rules sent
-    # //// to the projet pole the questions about the window's own work (« Quelles tâches ajouter pour ce service annuel ? »,
-    # //// « Combien de temps prévoir ? ») that the window's choice line of #3601 keeps at the window, 5 cases on osiris. A turn
-    # //// from a window gets the prompt of before the rules, byte for byte; the 481 requests of the routing bench carry no window.
-    # //// Neoffice — 15.12.2026, see _ROUTER_LAW_RULES: no key, not for a turn from a window; before the rules, so that the lines of a
-    # //// rule that shares an anchor with the law stay next to that anchor.
-    if not window:
-        text = _with_router_law(text)
-    if _router_flag(_ROUTER_RULES_FLAG) and not window:
-        text = _with_router_rules(text)
-    if lead and not window:  # //// Neoffice — 04.12.2026, see _ROUTER_LEAD
-        text = _with_router_lead(text)
+    # //// Neoffice — 15.12.2026, see _ROUTER_LAW_RULES: no key; before the rules, so that the lines of a rule that shares an anchor
+    # //// with the law stay next to that anchor. 16.12.2026: the rules of #3766 with no key, read as on at every site (rule N4),
+    # //// see _ROUTER_RULES.
+    text = _with_router_law(text)
+    text = _with_router_rules(text)
     return text
 
 
 # //// END Neoffice ////
 
 
-def _window_question_verdict(raw: str) -> Optional[bool]:  # //// Neoffice — #3783, see _ROUTER_WINDOW_QUESTION_FLAG
+def _window_question_verdict(raw: str) -> Optional[bool]:  # //// Neoffice — #3783, see _WINDOW_QUESTION_SYSTEM
     """True for « oui », False for « non », None for anything else: the first word only, read strictly."""
     match = _WINDOW_QUESTION_WORD_RE.match((raw or "").strip().lower())
     word = match.group(1) if match else ""
@@ -4843,16 +4771,17 @@ def _window_both_verdict(raw: str) -> bool:  # //// Neoffice — #3896, see _WIN
 
 def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[..., Any], main_runtime: Optional[dict],
                               prior: Optional[dict], timeout: float, ordinary: Callable[[], str]) -> str:
-    """A turn from a window, router_window_question on (#3783): the closed question and the classifier of a turn without a window
-    (``ordinary``, its keyword fast path included) at the same time. « oui »: the window's own path, at once, without waiting for
-    the classifier; « non »: the classifier's word; any failure of the question, a timeout, an answer that is neither, or a failure
-    of the pool or of the classifier: the fallback of a window turn (DIRECT), logged, never an exception. The pool is not joined on
-    the way out: a call still running ends on its own timeout. Each call runs in a copy of the caller's context (contextvars)."""
+    """A turn from a window, every one since 16.12.2026 (#3783): the closed question and the classifier of a turn without a window
+    (``ordinary``, its keyword fast path included) and the question of two things (#3896) at the same time. « oui »: the window's
+    own path, at once, without waiting for the classifier; « non »: the classifier's word; any failure of the question, a timeout,
+    an answer that is neither, or a failure of the pool or of the classifier: the fallback of a window turn (DIRECT), logged, never
+    an exception. The pool is not joined on the way out: a call still running ends on its own timeout. Each call runs in a copy of
+    the caller's context (contextvars)."""
     import contextvars
     from concurrent.futures import ThreadPoolExecutor
 
     user_content = f"[Fenêtre « {title} ».]\n{msg[:2000]}" if title else msg[:2000]
-    both = _router_flag(_ROUTER_WINDOW_BOTH_FLAG)  # //// Neoffice — #3896: the message alone, never the turn before
+    # //// Neoffice — #3896: the message alone, never the turn before; asked at every site since 16.12.2026 (no key, rule N4)
     both_content = user_content
     if prior and prior.get("pole"):  # the same context line as the classifier's
         user_content = (
@@ -4874,11 +4803,11 @@ def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[...
 
     pool = None
     try:
-        pool = ThreadPoolExecutor(max_workers=3 if both else 2, thread_name_prefix="nora-window-question")  # //// #3896: 3
+        pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="nora-window-question")  # //// #3896: 3, at every site since 16.12.2026
         asked = pool.submit(contextvars.copy_context().run, ask, _WINDOW_QUESTION_SYSTEM, user_content, _window_question_verdict)
         routed = pool.submit(contextvars.copy_context().run, ordinary)
         paired = pool.submit(contextvars.copy_context().run, ask, _WINDOW_BOTH_SYSTEM, both_content,
-                             _window_both_verdict) if both else None  # //// #3896
+                             _window_both_verdict)  # //// #3896, at every site since 16.12.2026 (no key, rule N4)
         try:
             verdict = asked.result(timeout=timeout + 2)
         except Exception as exc:  # noqa: BLE001 — degrade, never raise
@@ -4888,29 +4817,29 @@ def _route_window_by_question(msg: str, title: str, *, call_llm_fn: Callable[...
             logger.warning("nora_chat_router: window question unreadable, DIRECT")
             return "DIRECT"
         logger.info("nora_chat_router: window question → %s", "oui" if verdict else "non")
-        # //// Neoffice — #3896: two things asked, and a pole for the other one: that pole's task, then the window
-        if paired is not None:
-            try:
-                two = paired.result(timeout=timeout + 2) is True
-            except Exception as exc:  # noqa: BLE001 — the routes of the window question alone
-                logger.warning("nora_chat_router: window both question failed: %s", exc)
-                two = False
-            logger.info("nora_chat_router: window both question → %s", "oui" if two else "non")
-            if two:
-                word = routed.result(timeout=2 * timeout + 2)
-                part = None  # //// Neoffice — #3896 version 5
-                if word in POLES:  # the pole's work alone, rewritten by the model: its task is made of it (version 5)
-                    try:
-                        part = ask(_WINDOW_PART_SYSTEM, both_content, lambda raw: _window_part_of(raw, msg),
-                                   _WINDOW_PART_MAX_TOKENS)
-                    except Exception as exc:  # noqa: BLE001 — the routes of the window question alone
-                        logger.warning("nora_chat_router: window both part failed: %s", exc)
-                    logger.info("nora_chat_router: window both part → %s", f"{len(part)} chars" if part else "none")
-                if part:
-                    chosen = _WindowBoth(word)
-                    chosen.part = part
-                    return chosen
-                return _WindowChoice("DIRECT") if verdict else word
+        # //// Neoffice — #3896: two things asked, and a pole for the other one: that pole's task, then the window. Asked at every
+        # //// site since 16.12.2026 (no key, rule N4 of the Nora chantier): the test of the key that guarded this block is gone.
+        try:
+            two = paired.result(timeout=timeout + 2) is True
+        except Exception as exc:  # noqa: BLE001 — the routes of the window question alone
+            logger.warning("nora_chat_router: window both question failed: %s", exc)
+            two = False
+        logger.info("nora_chat_router: window both question → %s", "oui" if two else "non")
+        if two:
+            word = routed.result(timeout=2 * timeout + 2)
+            part = None  # //// Neoffice — #3896 version 5
+            if word in POLES:  # the pole's work alone, rewritten by the model: its task is made of it (version 5)
+                try:
+                    part = ask(_WINDOW_PART_SYSTEM, both_content, lambda raw: _window_part_of(raw, msg),
+                               _WINDOW_PART_MAX_TOKENS)
+                except Exception as exc:  # noqa: BLE001 — the routes of the window question alone
+                    logger.warning("nora_chat_router: window both part failed: %s", exc)
+                logger.info("nora_chat_router: window both part → %s", f"{len(part)} chars" if part else "none")
+            if part:
+                chosen = _WindowBoth(word)
+                chosen.part = part
+                return chosen
+            return _WindowChoice("DIRECT") if verdict else word
         # //// END Neoffice ////
         if verdict:
             return _WindowChoice("DIRECT")
@@ -4937,8 +4866,8 @@ def classify(
     page_doctype: Optional[str] = None,  # //// Neoffice — failure fallback, see _DOCTYPE_POLES
     exclude_direct: bool = False,  # //// Neoffice — asked again for a pole, see _WHERE_TO_FIND_RE
     exclude_reason: Optional[str] = None,  # //// Neoffice — why, when not a where-to-find (see _is_bare_name)
-    window: Optional[str] = None,  # //// Neoffice — the cleaned title of the window the turn comes from, '' for none; see _window_choice_line
-    window_line: bool = False,  # //// Neoffice — nora's `line_key` on that turn (#3601): the choice line v2, see _window_line_of
+    window: Optional[str] = None,  # //// Neoffice — the cleaned title of the window the turn comes from, '' for none; see _route_window_by_question
+    # //// Neoffice — 16.12.2026: `window_line` (nora's `line_key`, #3601) deleted with the choice line it chose (rule N4)
     window_fallback: bool = False,  # //// Neoffice — #3783: a window turn the question sent here; a failure falls to DIRECT
     flow_gate: bool = False,  # //// Neoffice — Quest automations, lot 3: an ordinary chat turn asks the flow gate, see _ROUTER_FLOW_FLAG
     conversation_id: Optional[str] = None,  # //// Neoffice — the conversation the flow gate remembers, see _flow_gate
@@ -4965,7 +4894,7 @@ def classify(
     # //// END Neoffice ////
     # Latency: obvious messages skip the ~1s LLM call → the ack lands instantly.
     # //// Neoffice — asked again for a pole: the rules and the page already answered (exclude_direct)
-    # //// Neoffice — nor for a turn from a window: the model reads the window sentence (see _window_choice_line)
+    # //// Neoffice — nor for a turn from a window: the window question decides it, see _route_window_by_question (#3783)
     fast = None if (exclude_direct or window is not None) else _fast_path(
         msg,
         prior,
@@ -5004,21 +4933,19 @@ def classify(
             "[Ce message demande OÙ trouver quelque chose dans Neoffice : 'direct' est exclu, "
             "réponds par le pôle de son sujet.]")) + "\n" + user_content
     # //// END Neoffice ////
-    # //// Neoffice — a turn from a window of the desk: one choice more, see _window_choice_line (#3430, plan 154)
-    if window is not None and _router_flag(_ROUTER_WINDOW_QUESTION_FLAG):  # //// Neoffice — #3783, see _ROUTER_WINDOW_QUESTION_FLAG
+    # //// Neoffice — #3783, see _WINDOW_QUESTION_SYSTEM: every turn from a window since 16.12.2026 (no key, rule N4)
+    if window is not None:
         return _route_window_by_question(
             msg, window, call_llm_fn=call_llm_fn, main_runtime=main_runtime, prior=prior, timeout=timeout,
             ordinary=lambda: classify(message, call_llm_fn=call_llm_fn, main_runtime=main_runtime, prior=prior, timeout=timeout,
                                       page_doctype=page_doctype, exclude_direct=exclude_direct, exclude_reason=exclude_reason,
                                       window_fallback=True),
         )
-    if window is not None:
-        user_content = _window_choice_line(window, window_line) + "\n" + user_content  # //// Neoffice — #3601: window_line
-    # //// END Neoffice ////
-    # //// Neoffice — a written lead before the word where its key is on, not for a turn from a window (#3766, see _ROUTER_LEAD)
-    think = _router_flag(_ROUTER_THINK_FLAG) and window is None
+    # //// Neoffice — 16.12.2026: the window's choice line ahead of the message (#3430, v2 of #3601) is deleted: a turn from a window
+    # //// returns above at every site (the window question has no key, rule N4), so it never ran. From here on `window` is None.
+    # //// Neoffice — 16.12.2026: no written lead any more, router_think is deleted (see _ROUTER_RULES); one word, as before it
     messages = [
-        {"role": "system", "content": _classifier_system(window is not None, think)},  # //// Neoffice — see _classifier_system (#3783) ////
+        {"role": "system", "content": _classifier_system()},  # //// Neoffice — see _classifier_system (16.12.2026: no `window`) ////
         {"role": "user", "content": user_content},
     ]
     # //// END Neoffice ////
@@ -5026,12 +4953,12 @@ def classify(
         resp = call_llm_fn(
             task="nora_chat_routing",
             messages=messages,
-            max_tokens=_ROUTER_LEAD_MAX_TOKENS if think else 8,  # //// Neoffice — #3766, see _ROUTER_LEAD
+            max_tokens=8,  # //// Neoffice — 16.12.2026: the lead's 48 tokens deleted with router_think
             temperature=0.0,
             timeout=timeout,
             main_runtime=main_runtime,
         )
-        raw = _classifier_answer(resp.choices[0].message.content or "", think)  # //// Neoffice — #3766
+        raw = (resp.choices[0].message.content or "").strip().lower()  # //// Neoffice — 16.12.2026: read as before router_think
         # //// Neoffice — an EMPTY verdict is a failure, not « direct »: asked once more,
         # //// then the same fallback as an exception. On 24.09 at 21:17 raw='' sent a request
         # //// made on a quotation page to the orchestrator, which ran its own card and
@@ -5042,17 +4969,17 @@ def classify(
         # //// orchestrator). With the one-word reminder it answered the pole six times in six.
         if not raw:
             retry = [messages[0], {"role": "user", "content": (
-                f"{user_content}\n[Réponds par un seul mot parmi : {', '.join(sorted(POLES))}, direct"
-                f"{', fenetre' if window is not None else ''}.]")}]  # //// Neoffice — #3430, plan 154
+                f"{user_content}\n[Réponds par un seul mot parmi : {', '.join(sorted(POLES))}, direct.]")}]
+            # //// Neoffice — 16.12.2026: « fenetre » no longer offered in the reminder (#3430): a turn from a window never gets here
             resp = call_llm_fn(
                 task="nora_chat_routing",
                 messages=retry,
-                max_tokens=_ROUTER_LEAD_MAX_TOKENS if think else 8,  # //// Neoffice — #3766, see _ROUTER_LEAD
+                max_tokens=8,  # //// Neoffice — 16.12.2026: the lead's 48 tokens deleted with router_think
                 temperature=0.0,
                 timeout=timeout,
                 main_runtime=main_runtime,
             )
-            raw = _classifier_answer(resp.choices[0].message.content or "", think)  # //// Neoffice — #3766
+            raw = (resp.choices[0].message.content or "").strip().lower()  # //// Neoffice — 16.12.2026: as before router_think
             if not raw:
                 raise RuntimeError("the classifier answered nothing, twice")
         # //// END Neoffice ////
@@ -5064,8 +4991,9 @@ def classify(
         # //// compta answered its follow-up with nothing. Staying put is strictly better:
         # //// the prior pole was chosen by a classification that DID succeed. With no
         # //// prior, DIRECT remains the safe default (never drop a message).
-        # //// Neoffice — a turn from a window falls to its own path, not to the pole of the turn before (#3430, plan 154)
-        if window is not None or window_fallback:  # //// Neoffice — #3783: window_fallback, see _route_window_by_question
+        # //// Neoffice — a turn from a window falls to its own path, not to the pole of the turn before (#3430, plan 154): since
+        # //// 16.12.2026 only as the classifier asked beside the window question (window_fallback, #3783; no key, rule N4)
+        if window_fallback:  # //// Neoffice — see _route_window_by_question
             logger.warning("nora_chat_router: classifier failed for a turn from a window, DIRECT: %s", exc)
             return "DIRECT"
         # //// END Neoffice ////
@@ -5097,8 +5025,7 @@ def classify(
             return tok
         if tok in ("direct", "aucun", "none"):
             return "DIRECT"
-        if window is not None and tok in _WINDOW_CHOICE_WORDS:  # //// Neoffice — #3430, plan 154: the window's own path
-            return _WindowChoice("DIRECT")  # //// Neoffice — said by the model's word, see _WindowChoice
+        # //// Neoffice — 16.12.2026: the classifier's « fenetre » (#3430, plan 154) deleted, the window question decides (#3783, N4)
     # Unrecognized output → safest is to let the agent handle it.
     logger.info("nora_chat_router: unrecognized classifier output %r → DIRECT", raw[:80])
     return "DIRECT"
@@ -6409,7 +6336,7 @@ def route_chat_message(
         and not _owned_turn
         and not _canned_text and not _one_off_reminder and not _deck_turn and not _sheet_turn and not _letter_turn
     )
-    _window_chosen = False  # //// Neoffice — set below when the model answers « fenetre » for a turn from a window (#3430, 28.11)
+    _window_chosen = False  # //// Neoffice — set below when the window question keeps a turn from a window (#3430; #3783 since 16.12.2026)
     _flow_turn = False  # //// Neoffice — set below when the flow gate says « oui » for an ordinary turn, see _ROUTER_FLOW_FLAG
     # //// Neoffice — nor is the flow gate asked about the answer to a question a desk waits on: it stays with that desk (#2285),
     # //// as for the mailbox and the window above. A new request is still put to the gate.
@@ -6488,9 +6415,10 @@ def route_chat_message(
             if _again in POLES and _again != "support":
                 category, _mailbox_turn = _again, False
     elif _window_turn:
-        # //// Neoffice — a window of the desk (#3430, plan 154): the classifier is asked, with one choice more (« fenetre »,
-        # //// classify's `window`). « fenetre » and « direct » are the turn's own path (NORA, with the window's instruction); a
-        # //// pole is that pole, and a recurring request the scheduled tasks' own path, as anywhere. A failure is the turn's own path.
+        # //// Neoffice — a window of the desk (#3430, plan 154): classify's `window`, decided by the window question (#3783, read as on
+        # //// at every site since 16.12.2026, rule N4). Its « oui » and « direct » are the turn's own path (NORA, with the window's
+        # //// instruction); a pole is that pole, and a recurring request the scheduled tasks' own path, as anywhere. A failure is the
+        # //// turn's own path.
         category = classify(
             message,
             call_llm_fn=call_llm_fn,
@@ -6498,14 +6426,14 @@ def route_chat_message(
             prior=prior,
             timeout=classify_timeout,
             window=_window_title(page_context),
-            window_line=_window_line_of(page_context),  # //// Neoffice — #3601, see _window_line_of
+            # //// Neoffice — 16.12.2026: `window_line` (nora_window_line, #3601) deleted, see classify
         )
         if isinstance(category, _WindowBoth) and category in POLES:  # //// Neoffice — #3896: the pole's task, then the window
             _window_both, _window_turn, _window_part, category = True, False, category.part, str(category)
         elif category in POLES or category == "recurrent":
             _window_turn = False
         else:
-            _window_chosen = isinstance(category, _WindowChoice)  # //// Neoffice — the model's own « fenetre », see _WindowChoice
+            _window_chosen = isinstance(category, _WindowChoice)  # //// Neoffice — the window question's « oui », see _WindowChoice
             category = "DIRECT"
         # //// END Neoffice ////
     else:
@@ -6891,7 +6819,7 @@ def route_chat_message(
     )
 
     # //// Neoffice — #3574: the pole is chosen; its worker interpreter starts now, while the fast path below is waited for
-    # //// (gateway/neoffice_worker_head_start.py; nothing is started unless the pole's config has worker_head_start: true).
+    # //// (gateway/neoffice_worker_head_start.py; at every site since 16.12.2026, no key: rule N4 of the Nora chantier).
     # //// Neoffice — a turn for both (#3896): once the pole's part is handed (its task, or the fast answer), the webhook runs Nora for
     # //// the window's part, with the window's instruction and the line that says the pole's part is handed already.
     def _and_the_window(decision: dict) -> dict:

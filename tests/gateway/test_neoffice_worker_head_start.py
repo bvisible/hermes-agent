@@ -1,10 +1,10 @@
 # //// Neoffice — added file (no upstream equivalent): the tests of the head start of a pole's worker (neoffice-maintenance#3574).
 """The worker interpreter of a pole launched when the chat router picks the pole (gateway/neoffice_worker_head_start.py).
 
-Proved here: off, nothing is launched and the owner spawns exactly as before; on, one launch per pole, taken by the owner only when
-its spawn is the very one the owner computes, closed when the fast path answers or after its lifetime; a launched interpreter
-imports third-party SDKs only, before its hello. The end-to-end proof with a real interpreter (nothing left behind, the hello read
-by the owner's own reader) is in test_neoffice_worker_head_start_process.py."""
+Proved here: one launch per pole, whatever its config says, taken by the owner only when its spawn is the very one the owner
+computes, closed when the fast path answers or after its lifetime; with nothing that matches the owner spawns exactly as before; a
+launched interpreter imports third-party SDKs only, before its hello. The end-to-end proof with a real interpreter (nothing left
+behind, the hello read by the owner's own reader) is in test_neoffice_worker_head_start_process.py."""
 import asyncio
 import subprocess
 import sys
@@ -47,13 +47,8 @@ def pole(tmp_path, monkeypatch):
     home = (tmp_path / "profiles" / "ventes").resolve()
     home.mkdir(parents=True)
     state = SimpleNamespace(home=home, spawned=[], closed=[])
-
-    def write_config(text):
-        (home / "config.yaml").write_text(text, encoding="utf-8")
-        head._config_cache.clear()
-
-    state.write_config = write_config
-    write_config("model: {default: nora}\n")
+    # //// Neoffice — 16.12.2026: the config names no flag, none is read any more (rule N4 of the Nora chantier)
+    (home / "config.yaml").write_text("model: {default: nora}\n", encoding="utf-8")
     monkeypatch.setattr(head, "_pole_home", lambda name: home)
     spec = ([sys.executable, "-m", "agent.managed_worker"], Path("/srv/hermes"), {"HERMES_HOME": str(home), "A": "1"}, True)
     state.spec = spec
@@ -78,24 +73,21 @@ def pole(tmp_path, monkeypatch):
     head._launched.clear()
 
 
-ON = "neoffice:\n  worker_head_start: true\n"
+# //// Neoffice — 16.12.2026: the head start runs at every site with no feature key (rule N4 of the Nora chantier); the tests of the key
+# //// off are deleted, this one says the new fact: whatever the pole's config says, or with no config at all, the pole is launched.
+@pytest.mark.parametrize("config", [None, "model: {default: nora}\n", "neoffice: {}\n", "neoffice:\n  worker_head_start: false\n",
+                                    "neoffice:\n  worker_head_start: 'true'\n", "neoffice: text\n", "neoffice: [unclosed\n"])
+def test_a_pole_is_launched_whatever_its_config_says(pole, config):
+    path = pole.home / "config.yaml"
+    if config is None:
+        path.unlink()
+    else:
+        path.write_text(config, encoding="utf-8")
+    process = head.launch("ventes")
+    assert process is not None and pole.spawned == [process] and len(head._launched) == 1
 
 
-@pytest.mark.parametrize("config", ["model: {default: nora}\n", "neoffice: {}\n", "neoffice:\n  worker_head_start: 'true'\n",
-                                    "neoffice:\n  worker_head_start: 1\n", "neoffice: text\n", "worker_head_start: true\n"])
-def test_off_nothing_is_launched(pole, config):
-    pole.write_config(config)
-    assert head.launch("ventes") is None
-    assert pole.spawned == [] and head._launched == {}
-
-
-def test_off_the_owner_takes_nothing(pole):
-    argv, cwd, env, piped = pole.spec
-    assert head.take(str(pole.home), argv, cwd, env, piped) is None
-
-
-def test_on_a_pole_is_launched_once_as_the_owner_spawns_it(pole):
-    pole.write_config(ON)
+def test_a_pole_is_launched_once_as_the_owner_spawns_it(pole):
     process = head.launch("ventes")
     assert process is pole.spawned[0]
     argv, cwd, env, _piped = pole.spec
@@ -109,8 +101,7 @@ def test_on_a_pole_is_launched_once_as_the_owner_spawns_it(pole):
     assert head.launch("ventes") is None and len(pole.spawned) == 1  # one per pole at a time
 
 
-def test_on_the_owner_takes_the_launch_when_its_spawn_is_the_same(pole):
-    pole.write_config(ON)
+def test_the_owner_takes_the_launch_when_its_spawn_is_the_same(pole):
     process = head.launch("ventes")
     argv, cwd, env, piped = pole.spec
     assert head.take(str(pole.home), argv, cwd, env, piped) is process
@@ -120,7 +111,6 @@ def test_on_the_owner_takes_the_launch_when_its_spawn_is_the_same(pole):
 
 @pytest.mark.parametrize("change", ["env", "cwd", "stderr", "argv"])
 def test_a_launch_whose_spawn_differs_is_closed_and_the_owner_spawns(pole, change):
-    pole.write_config(ON)
     process = head.launch("ventes")
     argv, cwd, env, piped = pole.spec
     if change == "env":
@@ -136,7 +126,6 @@ def test_a_launch_whose_spawn_differs_is_closed_and_the_owner_spawns(pole, chang
 
 
 def test_a_launch_that_ended_is_not_taken(pole):
-    pole.write_config(ON)
     process = head.launch("ventes")
     process.returncode = 1
     argv, cwd, env, piped = pole.spec
@@ -145,7 +134,6 @@ def test_a_launch_that_ended_is_not_taken(pole):
 
 
 def test_the_fast_path_answered_the_launch_is_thrown_away(pole):
-    pole.write_config(ON)
     process = head.launch("ventes")
     head.discard("ventes")
     assert pole.closed == [process] and head._launched == {}
@@ -155,7 +143,6 @@ def test_the_fast_path_answered_the_launch_is_thrown_away(pole):
 
 def test_a_launch_nobody_takes_is_thrown_away_after_its_lifetime(pole, monkeypatch):
     monkeypatch.setattr(head, "LIFETIME_S", 0.2)
-    pole.write_config(ON)
     process = head.launch("ventes")
     deadline = time.monotonic() + 5
     while not pole.closed and time.monotonic() < deadline:
@@ -176,8 +163,6 @@ def test_closing_never_runs_on_the_callers_thread(monkeypatch):  # without the f
 
 
 def test_a_launch_that_fails_costs_the_turn_nothing(pole, monkeypatch):
-    pole.write_config(ON)
-
     def boom(*args, **kwargs):
         raise OSError("no fork")
 
@@ -250,7 +235,6 @@ def test_a_take_that_fails_lets_the_owner_spawn_as_before(monkeypatch):
 
 
 def test_take_never_raises(pole, monkeypatch):
-    pole.write_config(ON)
     head.launch("ventes")  # something is launched: take does its work, and that work fails
     monkeypatch.setattr(head, "_key", lambda profile_id: 1 / 0)
     argv, cwd, env, piped = pole.spec
@@ -360,7 +344,6 @@ def test_a_taken_launch_is_not_closed_when_its_lifetime_ends(pole, monkeypatch):
         expired.set()
 
     monkeypatch.setattr(head, "_expire", expire)
-    pole.write_config(ON)
     process = head.launch("ventes")
     argv, cwd, env, piped = pole.spec
     assert head.take(str(pole.home), argv, cwd, env, piped) is process
@@ -369,7 +352,6 @@ def test_a_taken_launch_is_not_closed_when_its_lifetime_ends(pole, monkeypatch):
 
 
 def test_the_lifetime_of_a_replaced_launch_leaves_the_new_one(pole):
-    pole.write_config(ON)
     first = head.launch("ventes")
     key = head._key(pole.home)
     first_started = head._launched[key]
@@ -381,7 +363,6 @@ def test_the_lifetime_of_a_replaced_launch_leaves_the_new_one(pole):
 
 
 def test_discard_never_raises(pole, monkeypatch):
-    pole.write_config(ON)
     head.launch("ventes")
 
     def broken(started):
@@ -417,7 +398,6 @@ def test_a_launch_whose_lifetime_cannot_start_is_not_kept(pole, monkeypatch):
             raise RuntimeError("can't start new thread")
 
     monkeypatch.setattr(head, "threading", SimpleNamespace(Timer=NoTimer, Thread=threading.Thread))
-    pole.write_config(ON)
     assert head.launch("ventes") is None
     assert head._launched == {} and pole.spawned[0].killed
 
@@ -435,7 +415,6 @@ def test_take_and_discard_do_nothing_when_nothing_is_launched(monkeypatch):
 def test_the_launch_says_how_long_it_held_the_router(pole, caplog):
     import logging
     import re
-    pole.write_config(ON)
     with caplog.at_level(logging.INFO, logger=head.__name__):
         process = head.launch("ventes")
     assert re.search(rf"worker head start: ventes launched \(pid {process.pid}\) in \d+\.\d{{3}} s", caplog.text)
