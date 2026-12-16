@@ -4601,6 +4601,11 @@ def _flow_gate(msg: str, *, call_llm_fn: Callable[..., Any], main_runtime: Optio
         kept = stamp is not None and now - stamp < _FLOW_THREAD_SECONDS
         if stamp is not None and not kept:
             _FLOW_THREADS.pop(conversation_id, None)
+    # //// Neoffice — one word asks for no automation: put « oui » or « ok » alone and the gate answered « oui » 3 times of 3
+    # //// (16.12), so a late yes went off to prepare an automation nobody had asked for. Not while one is being prepared (#4125).
+    if not kept and len(msg.strip(" .!?…").split()) < 2:
+        return False
+    # //// END Neoffice ////
     content = msg[:2000]
     if kept:
         content = f"[Cette conversation prépare déjà une automatisation avec Nora : ce message peut en être la suite.]\n{content}"

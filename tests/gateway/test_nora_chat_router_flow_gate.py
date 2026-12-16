@@ -132,7 +132,8 @@ def test_oui_sends_the_request_to_the_orchestrator_before_the_rules_and_the_clas
 
 
 @pytest.mark.parametrize("classifier", ["ventes", "recurrent", "support", "direct"])
-@pytest.mark.parametrize("message", [FLOW_LETTER, FIXED_HOUR, STOCK, "Bonjour"])
+# //// Neoffice — a greeting of two words: one word alone is no longer put to the gate (neoffice-maintenance#4125) ////
+@pytest.mark.parametrize("message", [FLOW_LETTER, FIXED_HOUR, STOCK, "Bonjour Nora"])
 def test_non_is_the_route_of_the_key_off_to_the_call(home, message, classifier):
     key_on(home)
     said_before, calls_before = before(message, classifier)

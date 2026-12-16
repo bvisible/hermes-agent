@@ -4,6 +4,7 @@ reached the person as written (maintenance#4125, 16.12). The pole had finished i
 blocked task counted as; and no word of the routing table may decide against a question that waits.
 """
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -218,6 +219,42 @@ def test_a_request_that_carries_data_is_an_order_not_a_question_about_what_nora_
                                      "c'est possible d'envoyer une relance ?"])
 def test_a_request_with_nothing_in_it_still_gets_the_immediate_question(message):
     assert R._is_capability_question(message)
+
+
+# ── A bare yes is not an automation ─────────────────────────────────────────
+
+
+def _gate(message, asked, conversation_id=CID):
+    """The automation gate with a model that says « oui » to anything."""
+    def llm(**kw):
+        asked.append(kw)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="oui"))])
+
+    return R._flow_gate(message, call_llm_fn=llm, main_runtime=None, timeout=5.0, conversation_id=conversation_id)
+
+
+@pytest.mark.parametrize("message", ["oui", "Oui !", "ok"])
+def test_one_word_alone_never_starts_an_automation(message):
+    R._FLOW_THREADS.pop(CID, None)
+    asked = []
+    assert _gate(message, asked) is False
+    assert not asked
+
+
+def test_one_word_goes_on_with_the_automation_being_prepared():
+    R._FLOW_THREADS[CID] = time.monotonic()
+    try:
+        assert _gate("oui", []) is True
+    finally:
+        R._FLOW_THREADS.pop(CID, None)
+
+
+def test_two_words_are_still_put_to_the_gate():
+    R._FLOW_THREADS.pop(CID, None)
+    try:
+        assert _gate("relance automatique", []) is True
+    finally:
+        R._FLOW_THREADS.pop(CID, None)
 
 
 # ── 2. A capability block is handed over, never read by the person ──────────
