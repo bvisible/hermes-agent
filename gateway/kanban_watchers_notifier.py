@@ -649,8 +649,26 @@ def _neoffice_fmt_completed(ev, n) -> tuple:
     return f"{head}{handoff}", wake_handoff, None
 
 
+# //// Neoffice — a pole that lacks the tool writes why for the board (tool names, « this pole »): the person reads none of
+# //// it (#4125). The request is first handed to another pole (_KanbanNotification._neoffice_handed_over); this sentence
+# //// is what is left when no other pole can take it.
+_NEOFFICE_CANNOT = {
+    "fr": "Je n'arrive pas encore à faire cette demande moi-même : faites-la directement dans Neoffice.",
+    "de": "Diese Anfrage kann ich noch nicht selbst ausführen: Bitte erledigen Sie sie direkt in Neoffice.",
+    "it": "Non riesco ancora a eseguire questa richiesta: può farlo direttamente in Neoffice.",
+    "en": "I can't do this one myself yet: you can do it directly in Neoffice.",
+}
+
+
+def _neoffice_cannot(n) -> tuple:
+    return _NEOFFICE_CANNOT[_neoffice_task_language(n)], None, None
+# //// END Neoffice ////
+
+
 def _neoffice_fmt_blocked(ev, n) -> tuple:
     """Strip speculative account proposals before the reason reaches the customer."""
+    if _payload(ev, "kind") == "capability":  # //// Neoffice — never the pole's own words, see _NEOFFICE_CANNOT (#4125) ////
+        return _neoffice_cannot(n)
     from gateway.kanban_watchers import _safe_accounting_block_reason
 
     reason = ""
@@ -710,6 +728,8 @@ def _neoffice_fmt_block_loop(ev, n) -> tuple:
     question for the person, so only that one asks for a decision and shows its reason. A
     repeated technical block is announced without asking anything, and its technical reason
     stays out of the chat (it was « … j'ai besoin de votre décision » for every block)."""
+    if _payload(ev, "kind") == "capability":  # //// Neoffice — the second pole could not either (#4125) ////
+        return _neoffice_cannot(n)
     head = _neoffice_head(n)
     recurrences = _neoffice_payload_text(ev, "recurrences", 200)
     times = f" (bloquée {recurrences} fois pour la même raison)" if recurrences else ""
@@ -1019,9 +1039,34 @@ class _KanbanNotification:
                 logger.debug("kanban notifier: artifact delivery for %s failed: %s", self.task_id, art_exc)
         return True
 
+    # //// Neoffice — added method, see gateway/neoffice_hand_back (#4125).
+    async def _neoffice_handed_over(self, ev: Any) -> bool:
+        if not _neoffice_customer_chat(self) or ev.kind != "blocked" or _payload(ev, "kind") != "capability":
+            return False
+        from gateway import neoffice_hand_back
+
+        try:
+            if not await asyncio.to_thread(neoffice_hand_back.hand_over, self.task_id, self.board_slug, self.sub):
+                return False
+        except Exception as exc:  # noqa: BLE001 — the person is then told plainly by the formatter
+            logger.warning("kanban notifier: hand over of %s failed: %s", self.task_id, exc)
+            return False
+        try:  # a rewound batch must not say « I cannot » of a block already handed on
+            await _to_thread_process_service(partial(
+                self.runner._kanban_sub_op, self.board_slug, "record_notify_ping", self.sub, event_id=ev.id,
+            ))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("kanban notifier: hand over of %s not recorded: %s", self.task_id, exc)
+        return True
+    # //// END Neoffice ////
+
     async def _send_pings(self) -> bool:
         """Send every text ping; False when a send failed (claim already rewound/dropped)."""
         for ev in self.d["events"]:
+            # //// Neoffice — a pole without the tool hands the request on, once; the person reads nothing of it (#4125)
+            if ev.id > self.sub.get("last_ping_event_id", 0) and await self._neoffice_handed_over(ev):
+                continue
+            # //// END Neoffice ////
             msg = self.format_event(ev)
             if msg is None:
                 continue

@@ -908,6 +908,7 @@ def _about_the_question(msg: str, prior: Optional[dict]) -> bool:
     return bool(
         prior
         and prior.get("asked")
+        and not prior.get("finished")  # //// Neoffice — an offer closing a finished task holds no question to come back to (#4125) ////
         and prior.get("pole") in POLES
         and "?" in msg
         and len(msg) <= 160
@@ -3611,6 +3612,7 @@ _CAPABILITY_RE = re.compile(
     r"treize|quatorze|quinze|seize|vingt|trente|quarante|cinquante|soixante|"
     r"cents?|mille)\b)"
     r"(?![^?]*\b(?:m['’]en|nous\s+en|t['’]en|me\s+l(?:e|a|es))\b)"
+    r"(?![^?]*\bme\s+l['’])"  # //// Neoffice — the same pronoun elided: « tu peux me l'afficher ? » points at a thing (#4125) ////
     # Asking for INFORMATION is not asking about a capability: "peux-tu me dire /
     # me donner / m'afficher …" is a real business request and must reach its pole.
     r"(?![^?]*\b(?:me\s+dire|me\s+donner|me\s+montrer|me\s+sortir|me\s+lister|"
@@ -3791,6 +3793,25 @@ def _sequence_pole(msg: str) -> Optional[str]:
 # //// END Neoffice ////
 
 
+# //// Neoffice — a short opening before a capability question (#4125, 16.12): « Ok, puis tu peux me créer un devis ? »
+# //// woke the sales pole and said « je transmets » where « pour quel client, quels articles ? » was owed at once. Passed
+# //// by its shape, no word named: a comma after one short opening without a capital or a figure past its first letter
+# //// (a name or an amount there is data of the request), then one short word at most.
+_OPENER_RE = re.compile(r"^\s*[^\W\d_][^A-ZÀ-ÖØ-Þ0-9,?.!]{0,14},\s*")
+_ONE_SHORT_WORD_RE = re.compile(r"^[^\W\d_]{1,5}\s+")
+
+
+def _is_capability_question(msg: Optional[str]) -> bool:
+    msg = msg or ""
+    if _CAPABILITY_RE.match(msg):
+        return True
+    past = _OPENER_RE.sub("", msg, count=1)
+    if past == msg:
+        return False
+    return bool(_CAPABILITY_RE.match(past) or _CAPABILITY_RE.match(_ONE_SHORT_WORD_RE.sub("", past, count=1)))
+# //// END Neoffice ////
+
+
 def _fast_path(msg: str, prior: Optional[dict], memory_gate: Optional[Callable[[str], bool]] = None) -> Optional[str]:
     """Unambiguous keyword → pole/'DIRECT' without an LLM call; else None (→ LLM classify).
 
@@ -3827,10 +3848,25 @@ def _fast_path(msg: str, prior: Optional[dict], memory_gate: Optional[Callable[[
     # //// Neoffice — a person answering the question their desk asked stays with that desk (05.11, #2285): « on facture à l'heure »,
     # //// said to the jobs pole that asked it, went to ventes by the classifier, and « le devis » would have by a rule. The board says
     # //// a question waits (_question_waiting). Not a question of their own, not a new request (« Fais une facture à Dupont »).
+    # //// Neoffice — a pole waits for this person's answer (#4125, 16.12): a message that opens on a yes answers it,
+    # //// whatever follows the yes. « Oui, je le valide, et envoie-lui le lien pour qu'il le visualise » went to the
+    # //// charts pole on one word of the table. A question after the yes, a recurrence and a reminder are their own.
+    _waits = bool(prior and prior.get("asked") and prior.get("pole") in POLES)
+    if (
+        _waits
+        and _YES_HEAD_RE.match(msg)
+        and not _INFO_QUESTION_RE.search(msg)
+        and not _RECUR_RE.search(msg)
+        and not _is_one_off_reminder(msg)
+    ):
+        logger.info("nora_chat_router: a yes to the question of %s stays there (rules and classifier skipped)", prior["pole"])
+        return prior["pole"]
+    # //// END Neoffice ////
     if (
         prior
         and prior.get("asked")
         and prior.get("pole") in POLES
+        and not prior.get("finished")  # //// Neoffice — an offer closing a finished task is no blank to fill (#4125) ////
         and len(msg) <= 140
         and "?" not in msg
         and not _NEW_REQUEST_RE.search(msg)
@@ -3890,6 +3926,11 @@ def _fast_path(msg: str, prior: Optional[dict], memory_gate: Optional[Callable[[
     # data request ("peux-tu me dire le montant…") is not a capability question either.
     # //// Neoffice — a request about a sequence of reminders, see _sequence_pole (#3404): before the letter, the capability
     # //// question, the one-off reminder, the thread and the recurrence, each of which took one of them elsewhere.
+    # //// Neoffice — and no word of the table decides anything else while the pole waits (#4125): the classifier
+    # //// reads the message with the thread and the pole's question, see classify.
+    if _waits:
+        return "DIRECT" if _is_one_off_reminder(msg) else None
+    # //// END Neoffice ////
     _seq_pole = _sequence_pole(msg)
     if _seq_pole:
         logger.info("nora_chat_router: a sequence of reminders → %s (frappe_sequence_propose)", _seq_pole)
@@ -3901,7 +3942,7 @@ def _fast_path(msg: str, prior: Optional[dict], memory_gate: Optional[Callable[[
         logger.info("nora_chat_router: a letter to someone → support (before the capability question)")
         return "support"
     # //// END Neoffice ////
-    if _CAPABILITY_RE.match(msg) and not _RECUR_RE.search(msg):
+    if _is_capability_question(msg) and not _RECUR_RE.search(msg):  # //// Neoffice — see _is_capability_question ////
         logger.info("nora_chat_router: capability question → DIRECT (no pole, no worker)")
         return "DIRECT"
     # //// END Neoffice ////
@@ -4895,9 +4936,13 @@ def classify(
     # //// END Neoffice ////
     user_content = msg[:2000]
     if prior and prior.get("pole"):
+        # //// Neoffice — and what that pole is asking, when it waits for an answer (#4125) ////
+        _asks = _question_to_ask_again(prior.get("question")) if prior.get("asked") else ""
+        _asks = f" Le pôle « {prior['pole']} » vient de demander : « {_asks[-300:]} »." if _asks else ""
         user_content = (
             f"[Contexte conversation — message précédent : « {(prior.get('msg') or '')[:200]} » "
-            f"→ pôle « {prior['pole']} ». Si ce nouveau message est une suite/précision de ce "
+            # //// Neoffice — the pole's question rides in the context (#4125) ////
+            f"→ pôle « {prior['pole']} ».{_asks} Si ce nouveau message est une suite/précision de ce "
             f"qui précède, garde le pôle « {prior['pole']} ».]\n{user_content}"
         )
     # //// Neoffice — see _WHERE_TO_FIND_RE: the pole of the subject, never 'direct'
@@ -5178,28 +5223,68 @@ _QUESTION_WINDOW_SECONDS = 2 * 3600
 
 def _question_waiting(conversation_id: Optional[str], board: Optional[str] = None) -> Optional[str]:
     """The pole that asked this conversation a question and waits for the answer, or None; never raises."""
+    pole = _asking(conversation_id, board)[0]
+    return pole if pole in POLES else None
+
+
+# //// Neoffice — a result that ends on a question waits for an answer as a blocked task does (#4125, 16.12): the task is
+# //// done, so its status said nothing and the « oui » to « Voulez-vous le valider ? » was routed by its words.
+_TRAILING_MARKS_RE = re.compile(r"(?:\s*\[\[[^\]]*\]\]|[\s*_»\"\u201d)\]])+$")
+
+
+def _asking(conversation_id: Optional[str], board: Optional[str] = None) -> tuple:
+    """``(pole, result)``: who waits for this person's answer, ``result`` being the text of a finished task that ends on a
+    question and '' for a task still blocked on one; ``(None, '')`` when nobody waits or the board is not readable."""
+    # //// Neoffice — added function, see _finished_on_a_question (#4125) ////
     cid = str(conversation_id or "")
     if not cid:
-        return None
+        return None, ""
     try:
         from hermes_cli import kanban_db_connect
 
         conn = kanban_db_connect.connect(board=board)
         try:
             prefix = cid + ":"
+            # //// Neoffice — the finished task first, then the blocked one as before (#4125) ////
+            since = int(_time_thread.time()) - _QUESTION_WINDOW_SECONDS
+            finished = _finished_on_a_question(conn, prefix, since)
+            if finished:
+                return finished
             row = conn.execute(
                 "SELECT assignee FROM tasks WHERE substr(idempotency_key, 1, ?) = ? AND status = 'blocked' "
                 # //// Neoffice — no kind = a question, see above. ////
                 "AND IFNULL(block_kind, 'needs_input') = 'needs_input' AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
-                (len(prefix), prefix, int(_time_thread.time()) - _QUESTION_WINDOW_SECONDS),
+                (len(prefix), prefix, since),
             ).fetchone()
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 — the board's word is a help, never a condition of routing
         logger.info("nora_chat_router: the question of cid=%s not read: %s", cid, exc)
+        # //// Neoffice — (#4125) ////
+        return None, ""
+    return (row[0] if row else None), ""
+
+
+def _finished_on_a_question(conn, prefix: str, since: int) -> Optional[tuple]:
+    """``(pole, result)`` when the newest task of the conversation is done and its result ends on « ? », else None."""
+    try:
+        last = conn.execute(
+            "SELECT id, assignee, status, result FROM tasks WHERE substr(idempotency_key, 1, ?) = ? "
+            "AND status != 'archived' AND created_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (len(prefix), prefix, since),
+        ).fetchone()
+        if not last or last[2] != "done":
+            return None
+        run = conn.execute(
+            "SELECT summary FROM task_runs WHERE task_id = ? AND outcome = 'completed' ORDER BY id DESC LIMIT 1",
+            (last[0],),
+        ).fetchone()
+    except Exception as exc:  # noqa: BLE001 — a board that cannot say it leaves the blocked question to be read
+        logger.info("nora_chat_router: the last result of the thread not read: %s", exc)
         return None
-    pole = row[0] if row else None
-    return pole if pole in POLES else None
+    # //// Neoffice — markers and emphasis after the question do not hide it (#4125) ////
+    text = _TRAILING_MARKS_RE.sub("", str((run[0] if run else None) or last[3] or ""))
+    return (last[1], text) if text.endswith("?") else None
 # //// END Neoffice ////
 
 
@@ -5968,7 +6053,11 @@ def route_chat_message(
     if _asked and (not prior or prior.get("pole") == _asked):
         prior = {**(prior or {"msg": ""}), "pole": _asked, "asked": True}
         # //// Neoffice — and what it asked, for a question about it (09.11, #2376): the film, when the gateway still holds it.
-        prior["question"] = _waiting_question_text(conversation_id)
+        # //// Neoffice — a finished task's own last sentence: the film keeps 400 characters, its question can be past them (#4125).
+        _result = _asking(conversation_id, board)[1]
+        if _result:
+            prior["finished"] = True
+        prior["question"] = _question_to_ask_again(_result) or _waiting_question_text(conversation_id)
     # //// END Neoffice ////
 
     # //// Neoffice — briefing CTA continuity. On the FIRST inbound after an out-of-band
@@ -6338,7 +6427,7 @@ def route_chat_message(
         and _page_project(page_context)
         and not _flow_turn  # //// Neoffice — an automation request on a job page is still the orchestrator's (see _ROUTER_FLOW_FLAG)
         and not _DIRECT_RE.match((message or "").strip())
-        and not _CAPABILITY_RE.match((message or "").strip())
+        and not _is_capability_question((message or "").strip())  # //// Neoffice — see _is_capability_question (#4125) ////
     ):
         logger.info("nora_chat_router: DIRECT → projet (job page %s)", _page_project(page_context))
         category = "projet"
@@ -6539,7 +6628,7 @@ def route_chat_message(
                 "task_id": None, "fast": True, "ack_delivered": _cn_delivered,
             }
         # //// END Neoffice ////
-        _is_capability = bool(_CAPABILITY_RE.match(message or ""))
+        _is_capability = _is_capability_question(message)  # //// Neoffice — see _is_capability_question (#4125) ////
         # //// Neoffice — nor the document in front of the person (#1573): « que peux-tu faire ici ? » asked
         # //// from an editor is about the document tools, which only the orchestrator holds.
         if not _owned_turn and not _editor_turn and not _deck_turn and not _sheet_turn and not _mailbox_turn and not _flow_turn and (_is_capability or (  # //// Neoffice — a task turn is acted on (09.10), a deck (22.10) or a workbook (23.10) made, the mailbox read (#2743)
@@ -6913,13 +7002,19 @@ def route_chat_message(
                 request_id=_request_id,  # //// Neoffice — #1568 ////
                 # //// Neoffice — a question about the desk's question: the desk's question rides with the task, and the
                 # //// notifier asks it again when the answer asks nothing (09.11, #2376; kanban_watchers_notifier).
-                delivery_metadata=(
-                    {"neoffice_ask_again": _ask_again}
-                    if category == (prior or {}).get("pole")
-                    and _about_the_question((message or "").strip(), prior)
-                    and (_ask_again := _question_to_ask_again((prior or {}).get("question")))
-                    else None
-                ),
+                delivery_metadata={
+                    # //// Neoffice — #4125: the request and the thread's pole, for a pole that lacks the tool (neoffice_hand_back)
+                    "neoffice_message": (message or "").strip()[:2000],
+                    "neoffice_thread_pole": (prior or {}).get("pole") or "",
+                    # //// END Neoffice ////
+                    **(
+                        {"neoffice_ask_again": _ask_again}
+                        if category == (prior or {}).get("pole")
+                        and _about_the_question((message or "").strip(), prior)
+                        and (_ask_again := _question_to_ask_again((prior or {}).get("question")))
+                        else {}
+                    ),
+                },
             )
             _steps["subscribed"] = _time_thread.monotonic()  # //// Neoffice — see _steps ////
             # //// Neoffice — #1568: a stop that crossed the creation (it read the board before the task existed)

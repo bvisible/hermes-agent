@@ -78,7 +78,8 @@ def test_an_answer_to_a_desk_is_not_passed_on_to_that_desk(monkeypatch, message,
 
 def test_a_new_question_to_the_desk_that_asked_is_passed_on(monkeypatch):
     # The desk waits for an answer and the person asks something else of it: nothing was answered.
-    decision, created = _route(monkeypatch, "Dans quel texte de l'AFC la RPLP est-elle citée ?", "compta")
+    # //// Neoffice — while a desk waits, no word of the table decides (maintenance#4125): the classifier reads it. ////
+    decision, created = _route(monkeypatch, "Dans quel texte de l'AFC la RPLP est-elle citée ?", "compta", verdict="compta")
     assert created[0]["assignee"] == "compta"
     assert decision["ack"].startswith("Je transmets votre demande à votre pôle Comptabilité")
 
