@@ -1016,34 +1016,28 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
         disabled_toolsets, getattr(agent, "platform", None), oneshot=agent_is_oneshot(agent))  # pin restore reads both
     agent.disabled_toolsets = disabled_toolsets  # so the tool_search bridge and delegate children drop them too
     agent._tool_snapshot_selection = tool_selection_key(enabled_toolsets, disabled_toolsets)  # tools[] freeze gate
-    agent.tools = agent_tool_surface(agent, model_tools.get_tool_definitions(
-        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
 
-    # //// Neoffice — per-TOOL diet (2026-07-18). disabled_toolsets is toolset-
-    # granular only; the NORA orchestrator must KEEP kanban_create (the
-    # empty-promise net when the deterministic pre-router misclassifies) while
-    # the 8 other kanban tools are worker-only dead weight — ~3.9k prompt
-    # tokens on EVERY Olares turn, out of a measured 14.7k tokens of tool
-    # schemas in a 22.3k-token payload. `agent.disabled_tools` in config.yaml
-    # (list of tool NAMES) drops individual tools from the schema after the
-    # toolset filter; execution-side validation follows agent.valid_tool_names,
-    # so a dropped tool is fully invisible to the model. grep "//// Neoffice".
+    # //// Neoffice — per-TOOL diet (2026-07-18), held for the life of the session (2026-12-16).
+    # disabled_toolsets is toolset-granular only; the NORA orchestrator must KEEP kanban_create (the
+    # empty-promise net when the deterministic pre-router misclassifies) while the other kanban tools
+    # are worker-only dead weight. `agent.disabled_tools` in config.yaml (list of tool NAMES) drops
+    # individual tools; execution-side validation follows agent.valid_tool_names, so a dropped tool is
+    # invisible to the model. Read once, here, in the profile's own scope; toolsets.agent_tool_drops
+    # applies it at load, on every MCP refresh (compaction, late server, /reload-mcp) and on a restored
+    # tool list. Filtering at load only gave the tools back after a compaction. grep "//// Neoffice".
     try:
         from hermes_cli.config import load_config as _load_dt_cfg
 
         _dt = ((_load_dt_cfg() or {}).get("agent") or {}).get("disabled_tools") or []
-        _dt = {str(t).strip() for t in _dt if str(t).strip()}
+        agent._neo_disabled_tools = frozenset(str(t).strip() for t in _dt if str(t).strip())  # //// Neoffice — read once
     except Exception:
-        _dt = set()
-    if _dt and agent.tools:
-        _before = len(agent.tools)
-        agent.tools = [
-            t for t in agent.tools
-            if (t.get("function") or {}).get("name") not in _dt
-        ]
-        if not agent.quiet_mode and len(agent.tools) != _before:
-            print(f"   ❌ Disabled tools ({_before - len(agent.tools)}): {', '.join(sorted(_dt))}")
+        agent._neo_disabled_tools = frozenset()  # //// Neoffice — an unreadable config drops nothing
+    if agent._neo_disabled_tools and not agent.quiet_mode:
+        print(f"   ❌ Disabled tools: {', '.join(sorted(agent._neo_disabled_tools))}")
     # //// END Neoffice ////
+
+    agent.tools = agent_tool_surface(agent, model_tools.get_tool_definitions(
+        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
 
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
     # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may

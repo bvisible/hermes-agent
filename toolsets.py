@@ -468,7 +468,13 @@ def agent_tool_drops(agent: Any) -> frozenset:
     """Tool names *agent* never carries, whatever its toolsets resolved to: the side-agent drops and
     the toolsets its session platform does not get. Applied at load, MCP refresh and prefix restore."""
     from tools.connectors.turn import side_agent_tool_drops
-    return side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
+    drops = side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
+    # //// Neoffice — `agent.disabled_tools` (read once when the agent is built, agent/agent_init.py) joins
+    # the names the agent never carries, so that no rebuild gives them back. The isinstance test is for a
+    # test double, which answers any attribute.
+    configured = getattr(agent, "_neo_disabled_tools", None)
+    return drops | configured if isinstance(configured, frozenset) else drops
+    # //// END Neoffice ////
 
 
 def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
