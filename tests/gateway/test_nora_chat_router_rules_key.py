@@ -21,8 +21,6 @@ def home(tmp_path, monkeypatch):
     """A Hermes home with the specialists' profiles written by the test; the router's memos of the files are forgotten."""
     monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(router, "_router_flags_seen", {})
-    monkeypatch.setitem(router._room_charge_seen, "stamp", None)
-    monkeypatch.setitem(router._room_charge_seen, "held", False)
     for pole in router.POLES:
         (tmp_path / "profiles" / pole).mkdir(parents=True)
     return tmp_path
@@ -103,17 +101,6 @@ def test_the_rules_add_their_lines_and_take_nothing_away(home):
         assert said.count(anchor + added if where == "after" else added + anchor) == 1
         back = back.replace(added, "", 1)
     assert back == law(), "the rules are all that was added to the prompt of the law"
-
-
-def test_rules_and_the_room_charge_together(home):
-    profile(
-        home,
-        "resto",
-        f"tools:\n  tool_search:\n    eager:\n    - {router._ROOM_CHARGE_TOOL}\n",
-    )
-    said = router._classifier_system()
-    assert router._ROOM_CHARGE_LINE in said
-    assert all(added in said for _, added, _ in router._ROUTER_RULES)
 
 
 def test_a_rule_whose_anchor_is_gone_is_left_out_alone(home, monkeypatch):

@@ -23,17 +23,9 @@ def home(tmp_path, monkeypatch):
     """A Hermes home with the specialists' profiles written by the test; the router's memos of the files are forgotten."""
     monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(router, "_router_flags_seen", {})
-    monkeypatch.setitem(router._room_charge_seen, "stamp", None)
-    monkeypatch.setitem(router._room_charge_seen, "held", False)
     for pole in router.POLES:
         (tmp_path / "profiles" / pole).mkdir(parents=True)
     return tmp_path
-
-
-def profile(home, pole, text):
-    path = home / "profiles" / pole / "config.yaml"
-    path.write_text(text, encoding="utf-8")
-    return path
 
 
 def model_that_says(*replies):
@@ -117,17 +109,6 @@ def test_the_law_and_the_rules_together(home):
     assert said == router._with_router_rules(with_law())
     assert all(added in said for _, added, _ in router._ROUTER_LAW_RULES)
     assert all(added in said for _, added, _ in router._ROUTER_RULES)
-
-
-def test_the_law_and_the_room_charge_together(home):
-    profile(
-        home,
-        "resto",
-        f"tools:\n  tool_search:\n    eager:\n    - {router._ROOM_CHARGE_TOOL}\n",
-    )
-    said = router._classifier_system()
-    assert router._ROOM_CHARGE_LINE in said
-    assert all(added in said for _, added, _ in router._ROUTER_LAW_RULES)
 
 
 def test_classify_sends_the_law_to_the_model(home):

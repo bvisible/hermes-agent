@@ -29,8 +29,6 @@ def home(tmp_path, monkeypatch):
     """A Hermes home with the specialists' profiles written by the test; the router's memos of the files are forgotten."""
     monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(router, "_router_flags_seen", {})
-    monkeypatch.setitem(router._room_charge_seen, "stamp", None)
-    monkeypatch.setitem(router._room_charge_seen, "held", False)
     for pole in router.POLES:
         (tmp_path / "profiles" / pole).mkdir(parents=True)
     return tmp_path
