@@ -24,6 +24,13 @@ BEHAVIOUR_ENV = ('HERMES_EPHEMERAL_SYSTEM_PROMPT', 'HERMES_PREFILL_MESSAGES_FILE
                  'HERMES_ENABLE_PROJECT_PLUGINS')
 # Behaviour values that name the client's host: a path, or the opt-in that inspects the client's folder.
 HOST_BEHAVIOUR = ('HERMES_PREFILL_MESSAGES_FILE', 'HERMES_ENABLE_PROJECT_PLUGINS')
+# //// Neoffice — maintenance#4102: the requesting person of a launched run (`hermes chat --bridge-user`, see
+# //// hermes_cli/neoffice_bridge_user.py), passed to the tool servers. It travels with the session like the values
+# //// above, and only a client on this host may set it.
+BRIDGE_PERSON = 'HERMES_BRIDGE_USER'
+BEHAVIOUR_ENV += (BRIDGE_PERSON,)
+HOST_BEHAVIOUR += (BRIDGE_PERSON,)
+# //// END Neoffice ////
 TOOL_ENV = ('PATH', 'VIRTUAL_ENV', 'GOPATH', 'GOROOT', 'CARGO_HOME', 'RUSTUP_HOME', 'JAVA_HOME')
 TOOL_ENV_PREFIXES = ('CONDA_', 'NODE_', 'NVM_', 'PYENV_')
 # ``terminal.client_env_passthrough`` names more non-secret toolchain variables for a profile.
@@ -36,6 +43,13 @@ _MAX_BYTES = 256 * 1024
 
 # (env, local) for the session executing here; None outside a shell client's session.
 _BOUND: ContextVar = ContextVar('session_client_env', default=None)
+
+
+# //// Neoffice — maintenance#4102, the one rule for « which value names an account »
+def names_a_person(value: str) -> bool:
+    """Whether a value names an account of the ERP: an e-mail address, or the Administrator."""
+    return value == 'Administrator' or ('@' in value and not value.startswith('webhook:'))
+# //// END Neoffice ////
 
 
 def configured_names(config) -> frozenset:

@@ -479,6 +479,12 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     if 'client_env' in params:
         from agent.session_client_env import client_env_rules, normalise_client_env
         rules = client_env_rules(config, local=client_local)
+        # //// Neoffice — maintenance#4102: only a client on this host may name the requesting person of a session.
+        from agent.session_client_env import BRIDGE_PERSON
+        sent = params['client_env']
+        if not client_local and isinstance(sent, dict) and sent.get(BRIDGE_PERSON):
+            _refuse('client_env', 'only a client on this host may start a session for a person')
+        # //// END Neoffice ////
         try:
             client_env = json.dumps(normalise_client_env(params['client_env'], rules), sort_keys=True)
         except ValueError as exc:
@@ -1118,7 +1124,12 @@ def refused_turn_result(policy, exc) -> dict | None:
 @contextmanager
 def policy_scope(policy, *, authority=None):
     if policy is None:
-        yield
+        # //// Neoffice — maintenance#4102: a turn with no session policy has no requesting person; a binding left in
+        # //// this context by another one is not its own.
+        from agent.session_client_env import client_env_scope
+        with client_env_scope(None):
+            yield
+        # //// END Neoffice ////
         return
     if not workspace_ready(policy):
         raise RuntimeStoreError('workspace_unavailable', field='cwd', detail=policy.cwd)

@@ -850,6 +850,35 @@ def _kanban_task_thread() -> str:
 # ////   3. Fail closed: if resolving the person raises, the call names nobody (empty),
 # ////      it never keeps the model's value. The server then applies its own narrow rule
 # ////      for an unnamed caller.
+# //// Neoffice — maintenance#4102: the requesting person of a launched run (`hermes chat --bridge-user`). Such a run
+# //// has no chat sender, so the person is read from the session's frozen client environment, never from os.environ.
+def _neoffice_declared_person() -> str:
+    from agent.session_client_env import BRIDGE_PERSON, bound_client_env
+
+    value = ((bound_client_env() or {}).get(BRIDGE_PERSON) or "").strip()
+    return "" if value.startswith("${") else value
+
+
+def _neoffice_declared_refusal(server_name: str, tool_name: str) -> Optional[str]:
+    """Why a call of a run started for a value that names no account is not sent."""
+    if not server_name.startswith("neoffice-"):
+        return None
+    try:
+        from agent.session_client_env import names_a_person
+
+        person = _neoffice_declared_person()
+        if not person or names_a_person(person):
+            return None
+    except Exception as exc:  # fail closed
+        logger.warning("[bridge_user] %s.%s: the person of the run cannot be read (%s) — refused",
+                       server_name, tool_name, exc)
+        return "Refused: the account this run was started for cannot be read. Do not retry."
+    logger.warning("[bridge_user] %s.%s: the run was started for a value that names no account — refused",
+                   server_name, tool_name)
+    return "Refused: this run was started for a value that names no account. Do not retry."
+# //// END Neoffice ////
+
+
 def _neoffice_stamp_bridge_user(server_name: str, tool_name: str, args) -> None:
     """Overwrite ``bridge_user`` and ``bridge_conversation`` in *args* (and ``args["params"]``) for a neoffice-* server."""
     if not isinstance(args, dict) or not server_name.startswith("neoffice-"):
@@ -861,7 +890,9 @@ def _neoffice_stamp_bridge_user(server_name: str, tool_name: str, args) -> None:
         # another turn's identity to a tool.
         from gateway.session_context import get_session_env
 
-        raw = (get_session_env("HERMES_SESSION_USER_ID") or "").strip()
+        # //// Neoffice — maintenance#4102: the person the run was started for wins over everything else
+        raw = _neoffice_declared_person() or (get_session_env("HERMES_SESSION_USER_ID") or "").strip()
+        # //// END Neoffice ////
         if not raw:
             # A pole worker has no session — the dispatcher stripped it. Its task,
             # however, still names the human.
@@ -977,6 +1008,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         # //// account and the model GUESSED a name — an hour was booked under a
         # //// customer's (16.09). Top level AND params, fail closed: see the helper (#882).
         _neoffice_stamp_bridge_user(server_name, tool_name, args)
+        # //// END Neoffice ////
+        # //// Neoffice — maintenance#4102: a run whose requesting person names no account sends nothing to these servers
+        _unnamed = _neoffice_declared_refusal(server_name, tool_name)
+        if _unnamed:
+            return tool_error(_unnamed)
         # //// END Neoffice ////
         # //// Neoffice — refused in a turn that does not allow it, see _neoffice_turn_refusal (23.10)
         _turn_refusal = _neoffice_turn_refusal(server_name, tool_name)

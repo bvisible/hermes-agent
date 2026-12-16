@@ -1600,6 +1600,10 @@ _CHAT_PASSTHROUGH = (
 
 def cmd_chat(args):
     """Run interactive chat CLI."""
+    # //// Neoffice — maintenance#4102: the requesting person of this run, set before any path creates its session.
+    from hermes_cli.neoffice_bridge_user import apply_bridge_user
+    apply_bridge_user(args)
+    # //// END Neoffice ////
     from hermes_cli.stream_json import stream_json_requested
     # stream-json and the --safe-mode / --ignore-user-config bypass keep the transport client; the
     # classic CLI (interactive, -q/-Q) is main's HermesCLI with a gateway-backed agent (gateway_agent.py).
