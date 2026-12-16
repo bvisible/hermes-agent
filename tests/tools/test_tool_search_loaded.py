@@ -142,6 +142,24 @@ def test_a_pinned_tool_outranked_by_deferred_ones_is_not_offered(monkeypatch):
     assert _search(["create quotation"], defs, limit=3)["results"][0]["loaded"] == ["mcp__tsl_quote__create_any"]
 
 
+def test_a_described_tool_comes_with_the_call_that_runs_it(sales_defs):
+    """The schema alone, under the tool's own name, made a worker call that name: it is not in its tool list, and the call
+    came out as a neighbour of the name, five times (16.12.2026). The call the answer gives is one the bridge runs."""
+    described = json.loads(tool_search.dispatch_tool_describe({"names": [QUOTE, SETTER]}, current_tool_defs=sales_defs))
+    assert set(described["tools"]) == {QUOTE, SETTER}
+    line = described["call_with"]
+    assert "not in your own tool list" in line and tool_search.TOOL_CALL_NAME in line
+    call = json.loads(line[line.index('{"calls"'):].replace("{...}", '{"customer": "C-1"}'))
+    name, args, err = tool_search.resolve_underlying_call(call)
+    assert (name, args, err) == (QUOTE, {"customer": "C-1"}, None)
+
+
+def test_a_description_that_found_nothing_gives_no_call(sales_defs):
+    nothing = json.loads(tool_search.dispatch_tool_describe({"names": ["mcp__tsl__missing", PINNED]},
+                                                            current_tool_defs=sales_defs))
+    assert nothing["tools"] == {} and "call_with" not in nothing
+
+
 def test_describe_and_call_still_send_a_pinned_tool_to_the_direct_path(sales_defs):
     """Unchanged: a pinned tool is not reachable through the bridge; the answer says to call
     it directly, which is what the search note now says up front."""

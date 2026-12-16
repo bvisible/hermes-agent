@@ -580,6 +580,19 @@ def _record_search_metric(current_tool_defs: list[dict[str, Any]], *, hits: int,
     record_tool_search(scope=scope, hits=hits, outcome=outcome)
 
 
+# //// Neoffice — what tool_describe adds to the schemas it returns: how the described tool is run. Upstream returns the
+# //// schemas alone, under the tools' own names, and the model then calls that name; it is not in the session's tool list,
+# //// so a constrained decoder turns the call into the listed name nearest to it. On our development instance, 16.12.2026,
+# //// a worker that had just read the schema of the credit-note tool called a calculator five times, or the transform
+# //// tool, until the loop guard stopped it, its reasoning still saying « let me call the credit note tool ». Over the
+# //// last weeks one description in five was never followed by its call. Drop when upstream's answer says it itself.
+def _call_with(names: Iterable[str]) -> str:
+    """The line that says how the tools just described are run, with the call itself for the first of them."""
+    return ("These tools are not in your own tool list: a call by their name comes out as another tool. Run each through "
+            f'{TOOL_CALL_NAME}: {{"calls": [{{"name": "{next(iter(names))}", "arguments": {{...}}}}]}}')
+# //// END Neoffice ////
+
+
 def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict[str, Any]],
                            config: Optional[ToolSearchConfig] = None,
                            connector_describe: Optional[Any] = None, call: Optional[Any] = None) -> str:
@@ -619,6 +632,8 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
         else:
             not_found.append(name)
     result: dict[str, Any] = {"tools": tools}
+    if tools:  # //// Neoffice — see _call_with
+        result["call_with"] = _call_with(tools)
     if not_found:
         result["not_found"] = not_found
         result["hint"] = "Names in not_found are not currently available. Re-run tool_search to refresh."
