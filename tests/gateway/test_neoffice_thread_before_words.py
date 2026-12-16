@@ -113,6 +113,49 @@ def test_a_marker_after_the_question_does_not_hide_it(board):
     assert R._question_waiting(CID) == "ventes"
 
 
+CLOSING = "Le devis est validé. Souhaitez-vous autre chose ?"
+
+
+def _routed(monkeypatch, message, verdict):
+    """One whole routing on the real board, the classifier and the callback faked."""
+    import io
+    import urllib.request
+
+    said = []
+
+    def llm(**kw):
+        said.append(str(kw.get("messages")))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=verdict))])
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: io.BytesIO(json.dumps({"message": "ok"}).encode()))
+    monkeypatch.setattr(R, "_asks_fast_answer", lambda *a, **k: False)
+    decision = R.route_chat_message(
+        message=message, session_chat_id="webhook:nora_chat:zzq", conversation_id=CID, thread_id=None, user_id="u",
+        notifier_profile="default", idempotency_key=f"{CID}:9", call_llm_fn=llm, main_runtime=None,
+        deliver_extra={"callback_url": "https://erp.example.test/cb", "callback_token": "t", "conversation_id": CID},
+        chat_user="staff@example.test", language="fr", page_context=None, nora_spoke=True)
+    return decision, said
+
+
+def test_a_new_subject_after_a_closing_politeness_leaves_the_pole(board, monkeypatch):
+    _task("ventes", 1, summary=CLOSING)
+    R._LAST_ROUTE[CID] = {"msg": "oui", "pole": "ventes"}
+
+    decision, _said = _routed(monkeypatch, "combien on a facturé ce mois ?", "compta")
+
+    assert decision["category"] == "compta"
+
+
+def test_a_later_yes_does_not_answer_a_question_the_thread_has_left(board, monkeypatch):
+    _task("ventes", 1, summary="Le devis est prêt. Voulez-vous le valider ?")
+    R._LAST_ROUTE[CID] = {"msg": "quelle heure est-il ?", "pole": None}
+
+    decision, said = _routed(monkeypatch, "oui", "direct")
+
+    assert decision["category"] == "DIRECT"
+    assert not any("vient de demander" in text for text in said)
+
+
 def test_a_finished_task_without_a_question_waits_for_nothing(board):
     _task("ventes", 1, summary="Le devis est validé.")
     assert R._question_waiting(CID) is None
@@ -154,6 +197,27 @@ def test_an_opening_that_carries_the_request_is_no_opening(message):
 
 def test_a_waiting_pole_is_not_asked_what_it_can_do():
     assert R._fast_path("Ok, puis tu peux me créer un devis ?", _asked()) == "ventes"
+
+
+@pytest.mark.parametrize("message", ["tu peux me créer un devis pour Dupont, deux bornes",
+                                     "Tu peux me créer un devis pour Dupont ?",
+                                     "tu peux me créer un devis pour Dupont, une borne wifi ?",
+                                     "Tu peux créer un devis pour la borne wifi du bureau ?",
+                                     "Ok, puis tu peux me faire un devis pour Dupont ?",
+                                     "peux-tu faire une facture à Martin ?",
+                                     "Peux-tu écrire un e-mail à Zzq Martin au sujet de sa dernière commande ?"])
+def test_a_request_that_carries_data_is_an_order_not_a_question_about_what_nora_can_do(message):
+    assert not R._is_capability_question(message)
+    assert R._fast_path(message, None) != "DIRECT"
+
+
+@pytest.mark.parametrize("message", ["Tu peux me créer un devis ?", "Est-ce que tu peux créer une facture ?",
+                                     "tu sais gérer les devis ?", "tu sais faire ce type de facture ?",
+                                     "Tu peux faire un appel en interne ?",
+                                     "Est-ce que tu peux faire des acomptes sur les devis ?",
+                                     "c'est possible d'envoyer une relance ?"])
+def test_a_request_with_nothing_in_it_still_gets_the_immediate_question(message):
+    assert R._is_capability_question(message)
 
 
 # ── 2. A capability block is handed over, never read by the person ──────────

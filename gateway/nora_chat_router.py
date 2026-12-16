@@ -3593,10 +3593,16 @@ _SPACE_HINT = (  # //// Neoffice — the question is one the capability bench re
 # //// END Neoffice ////
 
 
-_CAPABILITY_RE = re.compile(
+# //// Neoffice — the ask itself, apart: what follows it says whether the request carries anything, see _carries_data (#4125) ////
+_CAPABILITY_ASK = (
     r"^\s*(?:est[-\s]ce\s+que\s+)?"
     r"(?:tu\s+(?:peux|sais|pourrais)|peux[-\s]tu|sais[-\s]tu|pourrais[-\s]tu|"
     r"c['’]est\s+possible|es[-\s]tu\s+capable|il\s+est\s+possible)\b"
+)
+_CAPABILITY_ASK_RE = re.compile(_CAPABILITY_ASK, re.IGNORECASE)
+# //// END Neoffice ////
+_CAPABILITY_RE = re.compile(
+    _CAPABILITY_ASK +  # //// Neoffice — see _CAPABILITY_ASK above (#4125) ////
     r"(?![^?]*[0-9@])"          # a figure or an e-mail means real data → not a capability question
     # //// Neoffice — two gaps this guard missed, both live on 2026-08-21 (voice
     # console): "Est-ce que tu peux m'en mettre quinze en commande ?" answered
@@ -3803,12 +3809,22 @@ _ONE_SHORT_WORD_RE = re.compile(r"^[^\W\d_]{1,5}\s+")
 
 def _is_capability_question(msg: Optional[str]) -> bool:
     msg = msg or ""
-    if _CAPABILITY_RE.match(msg):
-        return True
+    asks = [msg]  # //// Neoffice — each way to read the ask, and none that carries data (#4125) ////
     past = _OPENER_RE.sub("", msg, count=1)
-    if past == msg:
-        return False
-    return bool(_CAPABILITY_RE.match(past) or _CAPABILITY_RE.match(_ONE_SHORT_WORD_RE.sub("", past, count=1)))
+    if past != msg:
+        asks += [past, _ONE_SHORT_WORD_RE.sub("", past, count=1)]
+    return any(_CAPABILITY_RE.match(ask) and not _carries_data(ask) for ask in asks)
+
+
+# //// Neoffice — only a request with NOTHING in it is answered at once (#4125, 16.12): « tu peux me créer un devis pour
+# //// Dupont ? » already names its customer, so it is a pole's work. Read from the shape, no word named: a capital past the
+# //// ask is a name, and more than six words past it say more than what is asked about (« faire des acomptes sur les
+# //// devis », the longest bare one measured). What this takes for data is read by the classifier, which still answers a
+# //// question about what NORA can do. A short request whose name is typed without a capital stays answered at once.
+def _carries_data(msg: str) -> bool:
+    asked = _CAPABILITY_ASK_RE.match(msg)
+    rest = (msg[asked.end():] if asked else msg).strip(" ?!.…")
+    return any(c.isupper() for c in rest) or len(rest.split()) > 6
 # //// END Neoffice ////
 
 
