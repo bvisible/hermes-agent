@@ -875,7 +875,7 @@ class WebhookAdapter(BasePlatformAdapter):
         """GET /health — simple health check."""
         # //// Neoffice — what this gateway can do for nora (#1568): nora sends a stop (`chat_cancel`) only to a gateway
         # //// that says so. An older one has no such event and would run an agent turn on its empty message.
-        return web.json_response({"status": "ok", "platform": "webhook", "neoffice_features": ["chat_cancel"]})
+        return web.json_response({"status": "ok", "platform": "webhook", "neoffice_features": ["chat_cancel", "chat_note"]})
         # //// END Neoffice ////
 
     # //// Neoffice — added (#1568): stop the person's requests in flight, see nora_chat_router.cancel_chat_requests.
@@ -898,6 +898,21 @@ class WebhookAdapter(BasePlatformAdapter):
             logger.exception("[webhook] chat_cancel of %s failed", cid)
             return _json_error(f"cancel failed: {exc.__class__.__name__}", 500)
         return web.json_response({"status": "ok", "requests": requests})
+    # //// END Neoffice ////
+
+    # //// Neoffice — added method (#4125): what the person did with a button on a card, for the conversation's film.
+    async def _neoffice_handle_chat_note(self, payload: Any) -> web.Response:
+        if not isinstance(payload, dict):
+            return _json_error("Cannot parse body", 400)
+        cid = str(payload.get("conversation_id") or "").strip()
+        text = str(payload.get("text") or "").strip()
+        if not cid or not text:
+            return _json_error("conversation_id and text are required", 400)
+        from gateway.nora_chat_router import note_screen_action
+
+        noted = note_screen_action(cid, text, payload.get("doctype"), payload.get("name"), payload.get("modified"))
+        logger.info("[webhook] chat_note of %s noted=%s", cid, noted)
+        return web.json_response({"status": "ok", "noted": noted})
     # //// END Neoffice ////
 
     def _dynamic_route_allowed(self, name: str, route: dict) -> bool:
@@ -1414,7 +1429,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 "memory_retain", "memory_read", "memory_forget", "memory_prune"):
             _rate_bucket = f"{route_name}::memory"
         # //// Neoffice — a stop said by the person (#1568) is never refused because people's messages filled the minute
-        if isinstance(payload, dict) and payload.get("event_type") == "chat_cancel":
+        if isinstance(payload, dict) and payload.get("event_type") in ("chat_cancel", "chat_note"):  # //// Neoffice — #4125: a click neither ////
             _rate_bucket = f"{route_name}::control"
         # //// END Neoffice ////
         # Rate limiting (after auth)
@@ -1457,6 +1472,10 @@ class WebhookAdapter(BasePlatformAdapter):
         # //// otherwise run an agent turn on a message that carries no text.
         if event_type == "chat_cancel" and route_name == "nora_chat":
             return await self._neoffice_handle_chat_cancel(payload)
+        # //// END Neoffice ////
+        # //// Neoffice — a click on a card enters the conversation's film, without an agent run (#4125).
+        if event_type == "chat_note" and route_name == "nora_chat":
+            return await self._neoffice_handle_chat_note(payload)
         # //// END Neoffice ////
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:

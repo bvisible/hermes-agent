@@ -391,6 +391,42 @@ def note_nora_reply(conversation_id: Optional[str], text: Optional[str]) -> None
     _touch_chat_thread(conversation_id)  # //// Neoffice — a chat thread, see chat_thread (09.10)
 # //// END Neoffice ////
 
+
+# //// Neoffice — added function (#4125): what the person did with a button on a card reaches the film, so the pole does
+# //// not ask for it again (a quote validated by its card was asked about at the next turn). Its own prefix: every
+# //// « NORA: » line is read as her last reply, by _waiting_question_text and by nora's fast answer, and a click is none.
+_SCREEN_PREFIX = "Screen: "
+_SCREEN_RULE = (
+    " A « Screen: » line is what the person did themselves with a button on screen: it is done — neither do it nor ask "
+    "for it again, and a yes said after it confirms nothing about it."
+)
+_LAST_SCREEN_NOTE: dict = {}
+
+
+def note_screen_action(conversation_id, text, doctype="", name="", modified="") -> bool:
+    """Adds what the person did on screen to the conversation's film, without any model turn; False when nothing was
+    added (no thread, no text, or the same click on the same version of the document delivered again)."""
+    cid = str(conversation_id or "").strip()
+    clean = " ".join(str(text or "").split())[:300]
+    if not (cid and clean):
+        return False
+    name = " ".join(str(name or "").split())[:140]
+    if name and name not in clean:
+        clean += f" [{(' '.join(str(doctype or '').split())[:60] + ' ' + name).strip()}]"
+    entry = _SCREEN_PREFIX + clean
+    if len(_CONV_HISTORY) > _LAST_ROUTE_MAX:
+        _CONV_HISTORY.clear()
+        _LAST_SCREEN_NOTE.clear()
+    film = _CONV_HISTORY.setdefault(cid, [])
+    key = (entry, str(modified or ""))
+    if film and film[-1] == entry and _LAST_SCREEN_NOTE.get(cid) == key:
+        return False
+    _LAST_SCREEN_NOTE[cid] = key
+    film.append(entry)
+    del film[:-_CONV_HISTORY_TURNS]
+    return True
+# //// END Neoffice ////
+
 # //// Neoffice — briefing CTA → reply continuity (cross-process bridge).
 # A WhatsApp morning briefing is pushed from Frappe straight to the WhatsApp router,
 # OUTSIDE this gateway, so its call-to-action question ("voulez-vous que je prépare les
@@ -6912,6 +6948,8 @@ def route_chat_message(
                     "note…) the user did not explicitly ask for in this thread. "
                     + _BARE_YES_RULE +  # //// Neoffice — see _BARE_YES_RULE
                     _BARE_FIGURE_RULE +  # //// Neoffice — see _BARE_FIGURE_RULE
+                    # //// Neoffice — see note_screen_action: said only when the film holds a click ////
+                    (_SCREEN_RULE if any(line.startswith(_SCREEN_PREFIX) for line in _film_prev) else "") +
                     " Current message below.]"
                     f"\n\n{_task_message}"  # //// Neoffice — #3896: the pole's part
                 )

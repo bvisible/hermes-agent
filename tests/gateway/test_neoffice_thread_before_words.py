@@ -3,7 +3,9 @@
 reached the person as written (maintenance#4125, 16.12). The pole had finished its task on a question, which only a
 blocked task counted as; and no word of the routing table may decide against a question that waits.
 """
+import asyncio
 import json
+import re
 import time
 from types import SimpleNamespace
 
@@ -403,4 +405,69 @@ def test_the_immediate_question_asks_what_the_request_needs_and_volunteers_no_tr
     assert "(a customer, a date, dimensions)" not in text
     assert "the customer and the articles or services, NOTHING else" in text
     assert "ONLY when the user's own message is about it" in text
+
+
+# ── 5. A click on a card reaches the film ───────────────────────────────────
+
+QUESTION = "NORA: Le devis DEVIS-2026-00001 est créé. Voulez-vous que je le valide ?"
+CLICKED = "Devis validé par le bouton « Valider »"
+
+
+def _body_of(key):
+    conn = kbc.connect()
+    try:
+        return conn.execute("select body from tasks where idempotency_key=?", (f"{CID}:{key}",)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_a_click_reaches_the_next_worker_and_is_no_reply_of_nora(board, monkeypatch):
+    # Seen 16.12: the quote was validated with the card's button, the pole did not know it and asked again.
+    R._LAST_ROUTE[CID] = {"msg": "deux", "pole": "ventes", "asked": True}
+    R._CONV_HISTORY[CID] = ["User: fais-lui un devis pour la borne", QUESTION]
+
+    assert R.note_screen_action(CID, CLICKED, "Quotation", "DEVIS-2026-00001", "2026-12-16 21:40:00") is True
+
+    # nora accepts a yes only on her own last reply: a click is none, for this router as for her fast answer.
+    assert R._waiting_question_text(CID) == QUESTION[len("NORA: "):]
+    assert not re.match(r"^\s*NORA\s*:", R._CONV_HISTORY[CID][-1])
+    _routed(monkeypatch, "envoie-le lui", "ventes")
+    body = _body_of(9)
+    assert f"Screen: {CLICKED} [Quotation DEVIS-2026-00001]" in body
+    assert "a yes said after it confirms nothing about it" in body
+
+
+def test_a_thread_without_a_click_says_nothing_about_the_screen(board, monkeypatch):
+    R._CONV_HISTORY[CID] = ["User: fais-lui un devis pour la borne", QUESTION]
+
+    _routed(monkeypatch, "envoie-le lui", "ventes")
+
+    assert "Screen:" not in _body_of(9)
+
+
+def test_the_same_click_delivered_twice_is_one_line_and_a_new_version_is_another(board):
+    args = (CID, CLICKED, "Quotation", "DEVIS-2026-00001")
+
+    assert R.note_screen_action(*args, "2026-12-16 21:40:00") is True
+    assert R.note_screen_action(*args, "2026-12-16 21:40:00") is False
+    assert R.note_screen_action(*args, "2026-12-16 21:55:00") is True
+    assert len(R._CONV_HISTORY[CID]) == 2
+
+
+def test_the_webhook_takes_the_click_without_any_model_turn(board):
+    from gateway.platforms import webhook as W
+
+    adapter = W.WebhookAdapter.__new__(W.WebhookAdapter)
+    payload = {"event_type": "chat_note", "conversation_id": CID, "text": CLICKED, "doctype": "Quotation",
+               "name": "DEVIS-2026-00001", "modified": "2026-12-16 21:40:00"}
+
+    first = asyncio.run(adapter._neoffice_handle_chat_note(payload))
+    again = asyncio.run(adapter._neoffice_handle_chat_note(payload))
+
+    assert (first.status, json.loads(first.body)) == (200, {"status": "ok", "noted": True})
+    assert json.loads(again.body) == {"status": "ok", "noted": False}
+    for incomplete in ({}, {"conversation_id": CID}, {"text": CLICKED}):
+        assert asyncio.run(adapter._neoffice_handle_chat_note(incomplete)).status == 400
+    health = json.loads(asyncio.run(adapter._handle_health(None)).body)
+    assert {"chat_cancel", "chat_note"} <= set(health["neoffice_features"])
 
