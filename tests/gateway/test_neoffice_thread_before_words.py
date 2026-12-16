@@ -374,3 +374,33 @@ def test_the_notifier_says_nothing_when_another_pole_takes_over(board, monkeypat
 
     assert adapter.sent == []
     assert (_get(tid).assignee, _get(tid).status) == ("ventes", "ready")
+
+
+# ── 4. A figure said alone, and what the immediate question asks ────────────
+
+
+def test_a_number_alone_reaches_the_pole_as_a_figure_and_not_as_a_yes(board, monkeypatch):
+    # Replayed 16.12: « deux », after a one-line draft and « je le valide ? », was answered « ce message ne répond pas à
+    # la question posée »: the worker had only the rule of the bare yes, and applied it to the number.
+    R._LAST_ROUTE[CID] = {"msg": "deux", "pole": "ventes", "asked": True}
+    R._CONV_HISTORY[CID] = ["User: fais-lui un devis pour la borne",
+                            "NORA: Le devis est créé : 1 × borne. Voulez-vous que je le valide ?"]
+
+    _routed(monkeypatch, "deux", "ventes")
+
+    conn = kbc.connect()
+    try:
+        body = conn.execute("select body from tasks where idempotency_key=?", (f"{CID}:9",)).fetchone()[0]
+    finally:
+        conn.close()
+    assert "A number said alone (« deux », « 3 ») is neither a yes nor a new request" in body
+    assert "that line's new quantity" in body and "several lines: ask which one" in body
+
+
+def test_the_immediate_question_asks_what_the_request_needs_and_volunteers_no_trade():
+    # Replayed 16.12: « tu peux me créer un devis ? » asked for a building site and its dimensions, 15 answers out of 15.
+    text = R._CAPABILITY_SYSTEM
+    assert "(a customer, a date, dimensions)" not in text
+    assert "the customer and the articles or services, NOTHING else" in text
+    assert "ONLY when the user's own message is about it" in text
+

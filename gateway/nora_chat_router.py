@@ -297,6 +297,17 @@ _BARE_YES_RULE = (
 # //// END Neoffice ////
 
 
+# //// Neoffice — a number alone is not a yes either, and it is not noise: with only the rule of the bare yes, the worker
+# //// applied it to « deux », said after a one-line draft and « je le valide ? », and answered that it did not answer the
+# //// question (#4125, replayed 16.12).
+_BARE_FIGURE_RULE = (
+    " A number said alone (« deux », « 3 ») is neither a yes nor a new request: it is the figure you asked for, or, when "
+    "you have just shown a draft with ONE line, that line's new quantity — change that line, show the new total, then "
+    "ask your question again; a draft with several lines: ask which one."
+)
+# //// END Neoffice ////
+
+
 # //// Neoffice — a yes in a thread where NORA has said nothing yet confirms nothing (#1065).
 # //// The agent's session is kept per PERSON, the film per thread: a fresh Quick Chat thread
 # //// opened on « Oui, vas-y. », and the orchestrator found in its session a proposal from
@@ -4087,11 +4098,15 @@ _CAPABILITY_SYSTEM = (
     "m²), its costing, the workshop, maintenance contracts (in French say « contrat "
     "d'entretien » — that is what the screens call it), and the hours and materials "
     "recorded on a job. "
-    "If the request is in that domain, say yes, then list ONLY the information you need "
-    "to actually do it: ask for what the USER knows (a customer, a date, dimensions), "
-    "never for something the system works out by itself (a computed quantity, a total, "
-    "a document id). If it is NOT in that domain, say so plainly and name what you do "
-    "handle — never promise it. "
+    # //// Neoffice — #4125: « ask for what the USER knows (a customer, a date, dimensions) » after a list of the building
+    # //// trade made every « can you make a quote? » ask for a site and its dimensions (15 answers out of 15, 16.12).
+    "If the request is in that domain, say yes, then list ONLY the information THAT request "
+    "needs: ask for what the USER knows, never for something the system works out by itself "
+    "(a computed quantity, a total, a document id). For a quote, an order or an invoice that "
+    "is the customer and the articles or services, NOTHING else. Speak of the building-job "
+    "side (a job, its site, surfaces, dimensions) ONLY when the user's own message is about "
+    "it: never add it to another request, nor to the list of what you handle. If it is NOT "
+    "in that domain, say so plainly and name what you do handle — never promise it. "
     "Do not perform the action, do not invent data or fields, do not mention tools or "
     "internals."
 )
@@ -6896,6 +6911,7 @@ def route_chat_message(
                     "more: NEVER create an additional document (invoice, order, payment, delivery "
                     "note…) the user did not explicitly ask for in this thread. "
                     + _BARE_YES_RULE +  # //// Neoffice — see _BARE_YES_RULE
+                    _BARE_FIGURE_RULE +  # //// Neoffice — see _BARE_FIGURE_RULE
                     " Current message below.]"
                     f"\n\n{_task_message}"  # //// Neoffice — #3896: the pole's part
                 )
