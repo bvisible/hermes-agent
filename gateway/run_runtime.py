@@ -677,8 +677,14 @@ async def recover_profile_native_sessions(runner, authority):
     with owner_scope(authority):
         pending = {row['target_session_id'] for row in authority.db._read_all(
             "SELECT DISTINCT target_session_id FROM session_admissions WHERE status IN ('queued','unknown')")}
+        # //// Neoffice — the routing index is walked only where a row waits. Upstream resolves the logical owner of EVERY routing
+        # //// entry in the store of each served profile, on the event loop, and only then looks at what waits: with 18 000 entries
+        # //// and 9 profiles that was 160 000 reads at each start while nothing was queued anywhere. On a busy disk it outlasted the
+        # //// loop's liveness watchdog, which killed the gateway in the middle of its start and had it started again (16.12.2026).
+        # //// With nothing queued or unknown no entry can be bound: the outcome is the same. To drop when upstream filters first.
+        entries = runner.session_store.list_sessions() if pending else ()
         bindings = [(owner, entry.origin, runner._adapter_for_source(entry.origin))
-                    for entry in runner.session_store.list_sessions() if entry.origin is not None
+                    for entry in entries if entry.origin is not None
                     for owner in [authority.logical_owner(entry.session_id)] if owner in pending]
         outcome = await authority.recover_native_sessions(bindings)
         from gateway.session_detached import recover_detached_sessions
