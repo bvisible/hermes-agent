@@ -998,7 +998,14 @@ class SessionStore(
             )
         try:
             if decision.needs_save:
-                if decision.metadata_only_save:
+                # //// Neoffice — a key the index did not hold is one more row: write that row. Upstream
+                # saves the whole index and its sessions.json mirror for every new conversation; with
+                # 18 000 routes on a busy disk the first answer waited 8 s in the median, 206 s at worst
+                # (neoffice-maintenance#3616). The mirror gets the route at the next full save: state.db is
+                # read first, the mirror only when it is unreadable. A route another path holds in memory only
+                # (a branch nobody spoke to yet) waits for that save too: its receipt brings it back. The first
+                # route of an install still writes the mirror. Drop this once upstream writes one row itself.
+                if decision.metadata_only_save or (observed is None and len(self._entries) > 1):
                     self._save_entry(session_key)
                 else:
                     self._save_entries()

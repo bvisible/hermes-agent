@@ -299,9 +299,11 @@ class SessionLifecycleMixin:
             ]
             for key in removed_keys:
                 self._entries.pop(key, None)
-            if removed_keys:
-                self._save()
         if removed_keys:
+            # //// Neoffice — saved once ``_lock`` is released: the gateway's loop takes that lock, and a
+            # prune that drops routes every hour would freeze every conversation for the time of the
+            # write (neoffice-maintenance#3616). Upstream's a5b0384e34 does the same: take theirs at the merge.
+            self._save_entries()
             logger.info("SessionStore pruned %d entries older than %d days",
                         len(removed_keys), max_age_days)
         return len(removed_keys)

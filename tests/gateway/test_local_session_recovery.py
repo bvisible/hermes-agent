@@ -132,6 +132,9 @@ async def test_branch_and_local_entries_keep_the_routing_prune_sweep_running(tmp
         expected_revision=0, expected_generation=0, operation='branch', payload={}))
     telegram = store.get_or_create_session(
         SessionSource(platform=Platform.TELEGRAM, chat_id='7', user_id='7', chat_type='dm'))
+    # //// Neoffice — a new conversation saves its own route only (neoffice-maintenance#3616): the branch, still in
+    # memory only, reaches the durable index with a full save. Upstream made one here for the new conversation.
+    store._save_entries()
     # Cold store: only the durable index feeds the sweep.
     cold = SessionStore(tmp_path / 'sessions', GatewayConfig())
     with cold._lock:

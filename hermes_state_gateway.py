@@ -382,14 +382,24 @@ class SessionGatewayMixin:
         now = time.time()
         rows = [{'scope': scope, 'key': k, **route_retired_params(k, v, now)} for k, v in entries.items() if k and v]
         def _do(conn):
-            conn.execute("DELETE FROM gateway_routing WHERE scope = ?", (scope,))
-            if rows:
-                conn.executemany(
-                    "INSERT INTO gateway_routing (scope, session_key, entry_json, updated_at) "
-                    "SELECT :scope, :key, :entry, :now WHERE NOT " + ROUTE_RETIRED_SQL,
-                    rows)
-            kept = {r[0] for r in conn.execute("SELECT session_key FROM gateway_routing WHERE scope = ?", (scope,))}
-            return {row['key'] for row in rows} - kept
+            # //// Neoffice — only the difference is written. Upstream deleted and inserted every row at each
+            # save, which held the write lock for seconds on a large index (neoffice-maintenance#3616). Same
+            # result as NousResearch/hermes-agent#162669, whose persistence/ split this fork does not have yet:
+            # take theirs at the merge. The fence is judged again for every route, changed or not.
+            retired = {row['key'] for row in rows
+                       if conn.execute("SELECT " + ROUTE_RETIRED_SQL, row).fetchone()[0]}
+            wanted = [row for row in rows if row['key'] not in retired]
+            conn.execute(
+                "DELETE FROM gateway_routing WHERE scope = ? AND session_key NOT IN (SELECT value FROM json_each(?))",
+                (scope, json.dumps([row['key'] for row in wanted])))
+            conn.executemany(
+                "INSERT INTO gateway_routing (scope, session_key, entry_json, updated_at) "
+                "VALUES (:scope, :key, :entry, :now) ON CONFLICT(scope, session_key) DO UPDATE SET "
+                "entry_json = excluded.entry_json, updated_at = excluded.updated_at "
+                "WHERE gateway_routing.entry_json IS NOT excluded.entry_json",
+                wanted)
+            return retired
+            # //// END Neoffice ////
         return self._execute_write(_do)
 
     def load_gateway_routing_entries(self, *, scope: str = "") -> dict[str, str]:
