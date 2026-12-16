@@ -1522,6 +1522,10 @@ def build_api_messages(
     # survives fresh request construction / process resume via session model_config.
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
     apply_rejected_thinking_suppression(agent, api_messages)
+    # //// Neoffice — the request carries the reasoning of the last assistant turn only (#4122, message_sanitization).
+    from agent.message_sanitization import keep_only_the_last_reasoning
+    keep_only_the_last_reasoning(agent, api_messages)
+    # //// END Neoffice ////
 
     # Final system message = cached prompt + ephemeral additions (API-time only).
     # Plugin/recall context goes into the user message, never the system prompt: the

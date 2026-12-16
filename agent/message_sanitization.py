@@ -786,6 +786,11 @@ def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_u
         # No route facts (a bare compressor): only the must-echo tier is known to replay.
         return needs_reasoning_echo(provider, model, base_url)
     route = reasoning_replay_route(api_mode, provider, model, base_url)
+    # //// Neoffice — keep_only_the_last_reasoning (below) stops sending earlier thoughts on this route (#4122): the
+    # compaction trigger and the tail walk must not price what is not sent, or they summarise a half-empty window.
+    if api_mode == "chat_completions" and not route.pad:
+        return False
+    # //// END Neoffice ////
     if route.carriers is None:
         return (api_mode or "") != "codex_responses" and route.pad
     return bool(route.carriers & {RC, R})
@@ -939,6 +944,27 @@ _NAMED_FIELD_RES = {
     # The bare word is also a top-level request param; only a message-path mention counts.
     R: re.compile(r"messages[^\n]{0,80}?(?<![\w])reasoning(?![\w])"),
 }
+
+
+# //// Neoffice — only the last assistant turn replays its reasoning (neoffice-maintenance#4122, 16.12.2026). Upstream
+# replays it on every turn: on a tool loop with one user message, each call sent back all the thinking since the task
+# began, about half of the messages of a blocked accounting card. A must-echo provider (DeepSeek, Kimi: a tool-call turn
+# without the field is refused) keeps everything, native adapters rebuild their own signed blocks, and the private
+# ``*.native_assistant`` records stay, as in apply_reasoning_content_policy. The stored conversation is not touched.
+def keep_only_the_last_reasoning(agent: Any, api_messages: list) -> None:
+    """Drop the reasoning of every assistant turn but the last one, on the wire copy of one request."""
+    must_echo = getattr(agent, "_needs_thinking_reasoning_pad", None)
+    if getattr(agent, "api_mode", "") != "chat_completions" or must_echo is None or must_echo():
+        return
+    turns = [message for message in api_messages if message.get("role") == "assistant"]
+    for message in turns[:-1]:
+        message.pop(RC, None)
+        message.pop(R, None)
+        private = [d for d in message.pop(RD, None) or () if isinstance(d, dict)
+                   and str(d.get("type") or "").endswith(".native_assistant")]
+        if private:
+            message[RD] = private
+# //// END Neoffice ////
 
 
 def rejected_reasoning_fields(error_body: Any, sent_messages: Any) -> frozenset:
