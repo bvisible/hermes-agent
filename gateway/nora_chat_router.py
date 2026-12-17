@@ -5262,22 +5262,43 @@ def _note_stop_in_film(conversation_id: str, outcome: str, title: Optional[str],
     note_nora_reply(conversation_id, line)
 
 
+# //// Neoffice — the tasks of a conversation (#4125, 17.12): the router's own, keyed « <conversation>:<ms> », AND the ones the
+# //// orchestrator made for it with kanban_create, which have no key: the conversation is subscribed to their answer
+# //// (kanban_notify_subs, chat_id « …:thread:<conversation>:… »). A desk's question on one of those was seen by nobody: the
+# //// notifier delivers it to the person, never to the orchestrator's session, so the « oui » went to an orchestrator that had
+# //// not read it and said « C'est parti » with no tool call; the task stayed blocked and nothing was done.
+_OF_THE_CONVERSATION = (
+    "(substr(idempotency_key, 1, ?) = ? OR id IN "
+    "(SELECT task_id FROM kanban_notify_subs WHERE instr(chat_id, ?) > 0))"
+)
+
+
+def _of_the_conversation(conn, cid: str) -> tuple:
+    """``(sql, values)`` for the tasks of a conversation. (The column `conversation_id` of the subscriptions is not in every
+    board's schema: the chat id says the thread. A board without the subscriptions table has the router's own tasks only.)"""
+    key = (len(cid) + 1, cid + ":")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kanban_notify_subs'").fetchone():
+        return "substr(idempotency_key, 1, ?) = ?", key
+    return _OF_THE_CONVERSATION, (*key, f":thread:{cid}:")
+# //// END Neoffice ////
+
+
 # //// Neoffice — #1568: the questions of the same pole only (a request to another pole does not answer them)
 def _retire_unanswered_questions(kanban_db, conn, conversation_id: Optional[str], keep: str, pole: str = "") -> list:
     """Archive the earlier router tasks of the conversation, on the same pole, still blocked on a question to the
     person (#1568). The answer to such a question is a new message, so a new task with the conversation's film; the
     blocked one was never resumed and stayed blocked for good (476 of the 487 cases, 57 of them still blocked on 14.10).
-    Only a question (`needs_input`) of the router's own tasks (keyed « <conversation>:<ms> »), and of the pole of the
-    new task: a request to another pole does not answer it, and the orchestrator's tasks, which it may unblock itself
-    (kanban_unblock), are never touched."""
+    Only a question (`needs_input`) of the conversation's tasks (see _OF_THE_CONVERSATION), and of the pole of the new
+    task: a request to another pole does not answer it. The orchestrator's own tasks count since #4125: it never reads a
+    desk's question, so it cannot unblock the task itself."""
     cid = str(conversation_id or "")
     if not cid:
         return []
-    prefix = cid + ":"
+    of_it, of_it_values = _of_the_conversation(conn, cid)  # //// Neoffice — the orchestrator's tasks too (#4125) ////
     rows = conn.execute(
-        "SELECT id FROM tasks WHERE substr(idempotency_key, 1, ?) = ? AND status = 'blocked' "
+        f"SELECT id FROM tasks WHERE {of_it} AND status = 'blocked' "
         "AND IFNULL(block_kind, 'needs_input') = 'needs_input' AND id != ? AND assignee = ?",  # //// Neoffice — the same pole; no kind = a question (05.11) ////
-        (len(prefix), prefix, keep, pole),
+        (*of_it_values, keep, pole),
     ).fetchall()
     retired = [row[0] for row in rows if kanban_db.archive_task(conn, row[0])]
     if retired:
@@ -5293,9 +5314,11 @@ def _retire_unanswered_questions(kanban_db, conn, conversation_id: Optional[str]
 _QUESTION_WINDOW_SECONDS = 2 * 3600
 
 
-def _question_waiting(conversation_id: Optional[str], board: Optional[str] = None) -> Optional[str]:
-    """The pole that asked this conversation a question and waits for the answer, or None; never raises."""
-    pole = _asking(conversation_id, board)[0]
+# //// Neoffice — #4125: the question asked at or after a moment, see route_chat_message ////
+def _question_waiting(conversation_id: Optional[str], board: Optional[str] = None, after: int = 0) -> Optional[str]:
+    """The pole that asked this conversation a question and waits for the answer, or None; never raises.
+    ``after``: only a question asked at or after this moment (epoch seconds), see route_chat_message (#4125)."""
+    pole = _asking(conversation_id, board, after)[0]
     return pole if pole in POLES else None
 
 
@@ -5304,7 +5327,8 @@ def _question_waiting(conversation_id: Optional[str], board: Optional[str] = Non
 _TRAILING_MARKS_RE = re.compile(r"(?:\s*\[\[[^\]]*\]\]|[\s*_»\"\u201d)\]])+$")
 
 
-def _asking(conversation_id: Optional[str], board: Optional[str] = None) -> tuple:
+# //// Neoffice — #4125: the conversation's tasks, and the question asked at or after a moment ////
+def _asking(conversation_id: Optional[str], board: Optional[str] = None, after: int = 0) -> tuple:
     """``(pole, result)``: who waits for this person's answer, ``result`` being the text of a finished task that ends on a
     question and '' for a task still blocked on one; ``(None, '')`` when nobody waits or the board is not readable."""
     # //// Neoffice — added function, see _finished_on_a_question (#4125) ////
@@ -5316,17 +5340,23 @@ def _asking(conversation_id: Optional[str], board: Optional[str] = None) -> tupl
 
         conn = kanban_db_connect.connect(board=board)
         try:
-            prefix = cid + ":"
             # //// Neoffice — the finished task first, then the blocked one as before (#4125) ////
             since = int(_time_thread.time()) - _QUESTION_WINDOW_SECONDS
-            finished = _finished_on_a_question(conn, prefix, since)
+            finished = _finished_on_a_question(conn, cid, since, after)
             if finished:
                 return finished
+            of_it, of_it_values = _of_the_conversation(conn, cid)  # //// Neoffice — the orchestrator's tasks too (#4125) ////
+            # //// Neoffice — asked at or after the moment given (#4125): the question's own moment is the task's last block ////
+            asked_after = (
+                "AND IFNULL((SELECT MAX(created_at) FROM task_events WHERE task_id = tasks.id AND kind = 'blocked'), created_at) >= ? "
+                if after else ""
+            )
             row = conn.execute(
-                "SELECT assignee FROM tasks WHERE substr(idempotency_key, 1, ?) = ? AND status = 'blocked' "
+                f"SELECT assignee FROM tasks WHERE {of_it} AND status = 'blocked' "  # //// Neoffice — the conversation's tasks (#4125) ////
                 # //// Neoffice — no kind = a question, see above. ////
-                "AND IFNULL(block_kind, 'needs_input') = 'needs_input' AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
-                (len(prefix), prefix, since),
+                "AND IFNULL(block_kind, 'needs_input') = 'needs_input' AND created_at >= ? "
+                f"{asked_after}ORDER BY created_at DESC LIMIT 1",
+                (*of_it_values, since, *((int(after),) if after else ())),
             ).fetchone()
         finally:
             conn.close()
@@ -5337,15 +5367,19 @@ def _asking(conversation_id: Optional[str], board: Optional[str] = None) -> tupl
     return (row[0] if row else None), ""
 
 
-def _finished_on_a_question(conn, prefix: str, since: int) -> Optional[tuple]:
+# //// Neoffice — #4125: the conversation's tasks, and what finished at or after a moment ////
+def _finished_on_a_question(conn, cid: str, since: int, after: int = 0) -> Optional[tuple]:
     """``(pole, result)`` when the newest task of the conversation is done and its result ends on « ? », else None."""
     try:
+        of_it, of_it_values = _of_the_conversation(conn, cid)  # //// Neoffice — the orchestrator's tasks too (#4125) ////
         last = conn.execute(
-            "SELECT id, assignee, status, result FROM tasks WHERE substr(idempotency_key, 1, ?) = ? "
+            f"SELECT id, assignee, status, result{', completed_at' if after else ''} FROM tasks WHERE {of_it} "
             "AND status != 'archived' AND created_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (len(prefix), prefix, since),
+            (*of_it_values, since),  # //// Neoffice — #4125 ////
         ).fetchone()
         if not last or last[2] != "done":
+            return None
+        if after and int(last[4] or 0) < int(after):  # //// Neoffice — #4125: finished before the moment given ////
             return None
         run = conn.execute(
             "SELECT summary FROM task_runs WHERE task_id = ? AND outcome = 'completed' ORDER BY id DESC LIMIT 1",
@@ -6122,7 +6156,13 @@ def route_chat_message(
     prior = _LAST_ROUTE.get(conversation_id) if conversation_id else None
     # //// Neoffice — a desk waits for this person's answer: see _fast_path (05.11, #2285). Unless the thread has moved to another desk.
     _asked = _question_waiting(conversation_id, board)
-    if _asked and (not prior or prior.get("pole") == _asked):
+    _same_desk = not prior or prior.get("pole") == _asked
+    # //// Neoffice — #4125, 17.12: a turn the orchestrator answered itself has no pole (DIRECT), yet it may have handed the work to a
+    # //// desk (kanban_create). That desk's question, asked after the turn, is the thread's: the thread has not left it. A question
+    # //// asked before that turn has been left (« quelle heure est-il ? » after it), as before.
+    if _asked and not _same_desk and prior.get("pole") is None and prior.get("at"):
+        _same_desk = _question_waiting(conversation_id, board, int(prior["at"])) == _asked
+    if _asked and _same_desk:
         prior = {**(prior or {"msg": ""}), "pole": _asked, "asked": True}
         # //// Neoffice — and what it asked, for a question about it (09.11, #2376): the film, when the gateway still holds it.
         # //// Neoffice — a finished task's own last sentence: the film keeps 400 characters, its question can be past them (#4125).
@@ -6584,6 +6624,7 @@ def route_chat_message(
             "title": _task_title(message, prior),  # //// Neoffice — what a later bare yes is titled by ////
             # //// Neoffice — a turn about the scheduled tasks: its follow-up stays with them (09.10)
             "tasks": bool(_tasks_turn or category == "recurrent"),
+            "at": int(_time_thread.time()),  # //// Neoffice — when this turn was routed: see the desk's question (#4125) ////
         }
         # //// Neoffice — accumulate the rolling conversation film (INCLUDING DIRECT turns,
         # which carry the goal, e.g. the opening "créer un abonnement"). "User:"-prefixed;
