@@ -993,6 +993,29 @@ def _neoffice_task_stopped() -> Optional[str]:
     return None
 # //// END Neoffice ////
 
+
+# //// Neoffice — lot M3 (T-O5, 17.12.2026): « oublie ça » acts for ONE person. A worker's call is stamped with the person of
+# //// its card's LATEST sub (_kanban_task_user above), and a card several people follow would have Nora forget a fact of
+# //// the latest one, who may not be the person who asked. For the tools named here only, the `nora` memory provider's rule
+# //// decides before the call leaves (plugins/memory/nora shared_card_refusal: the card's people, read-only). Fail closed:
+# //// these tools write; a guard that cannot run refuses them. Every other tool, server and platform is untouched.
+_NEOFFICE_ONE_PERSON_TOOLS = frozenset({"frappe_memory_forget"})
+_NEOFFICE_GUARD_DOWN_TEXT = "Nothing was forgotten: the request's card could not be checked. Say so."
+
+
+def _neoffice_shared_card_refusal(server_name: str, tool_name: str) -> Optional[str]:
+    if not server_name.startswith("neoffice-") or tool_name not in _NEOFFICE_ONE_PERSON_TOOLS:
+        return None
+    try:
+        from plugins.memory.nora import shared_card_refusal
+
+        return shared_card_refusal()
+    except Exception as exc:  # fail closed
+        logger.warning("one-person guard could not run for %s.%s: %r", server_name, tool_name, exc)
+        return _NEOFFICE_GUARD_DOWN_TEXT
+# //// END Neoffice ////
+
+
 def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *, native_images: bool = False):
     """Sync handler (``handler(args_dict, **kwargs)``) calling an MCP tool via the background loop. Always a JSON
     string, except with ``native_images`` (the registry handler the agent loop dispatches): a result carrying
@@ -1023,6 +1046,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         _stopped = _neoffice_task_stopped()
         if _stopped:
             return tool_error(_stopped)
+        # //// END Neoffice ////
+        # //// Neoffice — lot M3: « forget » on a card several people follow, see _neoffice_shared_card_refusal (T-O5)
+        _shared = _neoffice_shared_card_refusal(server_name, tool_name)
+        if _shared:
+            return tool_error(_shared)
         # //// END Neoffice ////
         # Security boundary: untrusted-server write tools need approval before ANY transport work (incl. lazy spawn).
         booked: list = []  # a costed call's charge; refunded when the call never reaches the server
