@@ -173,7 +173,8 @@ KANBAN_BLOCK_SCHEMA = _schema(
         "needed), 'needs_input' (you need a human decision/answer), "
         "'capability' (a hard wall: no access, missing credentials, an action "
         "no agent can do), or 'transient' (a flaky failure that may clear). "
-        "``reason`` is shown to the human on the board. If a task keeps "
+        # //// Neoffice — ``reason`` reaches the person who asked, not a board (#4125): see its property below.
+        "``reason`` reaches the person who asked, word for word, in their chat. If a task keeps "
         "getting unblocked and re-blocked for the same reason, it is "
         "auto-escalated to triage. Use for genuine blockers only — don't "
         "block on things you can resolve yourself."
@@ -181,9 +182,21 @@ KANBAN_BLOCK_SCHEMA = _schema(
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
         "reason": _prop("string", (
-                "What you need answered or what stopped you, in one or "
-                "two sentences. Don't paste the whole conversation; the "
-                "human has the board and can ask follow-ups via comments."
+                # //// Neoffice — the reason is not read on a board: the gateway notifier delivers it to the person
+                # //// who asked, word for word (« ✋ <desk> : <reason> »). Told « the human on the board », the poles
+                # //// wrote a report to a colleague (« le message de l'utilisateur est coupé ») and asked « quel client ? »
+                # //// when the conversation had just named one (neoffice-maintenance#4125). Upstream's text: « What you
+                # //// need answered or what stopped you, in one or two sentences. Don't paste the whole conversation;
+                # //// the human has the board and can ask follow-ups via comments. »
+                "The question you put to the person who asked, in one or two "
+                "sentences. They read it as written: speak TO them (« vous » in "
+                "French), never ABOUT them: no « l'utilisateur », no « la "
+                "personne », no note for a colleague. When the conversation "
+                "already names the candidates (a customer, an article, a "
+                "document), name them in the question (« Pour <name>, ou pour "
+                "un autre ? ») instead of saying that none was named. Don't "
+                "paste the whole conversation."
+                # //// END Neoffice ////
         )),
         "kind": {
             "type": "string",
