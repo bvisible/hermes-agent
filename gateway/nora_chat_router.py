@@ -3854,6 +3854,28 @@ _OPENER_RE = re.compile(r"^\s*[^\W\d_][^A-ZÀ-ÖØ-Þ0-9,?.!]{0,14},\s*")
 _ONE_SHORT_WORD_RE = re.compile(r"^[^\W\d_]{1,5}\s+")
 
 
+# //// Neoffice — added function (#4125, 17.12): the messages of the capability light call. The question alone told it nothing of
+# //// the turn before: « Ok, puis tu peux me créer un devis ? » after the best customer was named (a fast answer, so no pole saw it)
+# //// was answered « Donnez-moi le client ». The end of the film goes with it, as the fast answer reads it, in the SYSTEM message:
+# //// probed on osiris with the film in the user message the customer was named in 2 to 7 samples out of 10, in the system message
+# //// 19 out of 20. With no earlier turn the user message is the one of before, byte for byte.
+_CAPABILITY_FILM_CHARS = 900
+
+
+def _capability_messages(message: Optional[str], film: Optional[list]) -> list:
+    asked = (message or "")[:300]
+    earlier = list(film or [])
+    if earlier and earlier[-1] == "User: " + (message or "")[:240]:
+        earlier = earlier[:-1]  # the film already holds this turn
+    context = _film_tail(earlier, _CAPABILITY_FILM_CHARS) if earlier else ""
+    system = _CAPABILITY_SYSTEM + (f"\n\nThe conversation so far, oldest first:\n{context}" if context else "")
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": asked},
+    ]
+# //// END Neoffice ////
+
+
 def _is_capability_question(msg: Optional[str]) -> bool:
     msg = msg or ""
     asks = [msg]  # //// Neoffice — each way to read the ask, and none that carries data (#4125) ////
@@ -4139,12 +4161,22 @@ _CAPABILITY_SYSTEM = (
     "If the request is in that domain, say yes, then list ONLY the information THAT request "
     "needs: ask for what the USER knows, never for something the system works out by itself "
     "(a computed quantity, a total, a document id). For a quote, an order or an invoice that "
-    "is the customer and the articles or services, NOTHING else. Speak of the building-job "
+    # //// Neoffice — #4125: « NOTHING else » made the model ask for a customer the conversation had just named (probed 17.12: 2 of 10 named it).
+    "is the customer and the articles or services, NOTHING else, unless the conversation so far already names the customer: "
+    "then name that customer and ask only for the articles or services. Speak of the building-job "
     "side (a job, its site, surfaces, dimensions) ONLY when the user's own message is about "
     "it: never add it to another request, nor to the list of what you handle. If it is NOT "
     "in that domain, say so plainly and name what you do handle — never promise it. "
     "Do not perform the action, do not invent data or fields, do not mention tools or "
     "internals."
+    # //// Neoffice — the question comes with the end of the conversation (#4125, 16.12): « Ok, puis tu peux me créer un devis ? »,
+    # //// asked right after the best customer was named, was answered « Donnez-moi le client » because this call read the
+    # //// message alone. Nothing is decided from words here: the model reads the turns and says whom the request points at.
+    " The question may come after earlier turns, given in a « conversation so far » block. When they have just named the "
+    "customer, the article or the document that the request points at, name that one in your answer and ask only for what "
+    "is still missing (« Pour <name>, quels articles ? »); when they named several, name them and ask which. Never take "
+    "for granted one that the turns do not name. A bracketed note in the conversation is about the site's own company: it "
+    "does not say that no customer was named; the customers named around it are real."
 )
 # //// END Neoffice ////
 
@@ -6752,9 +6784,11 @@ def route_chat_message(
             try:
                 _lp_resp = call_llm_fn(
                     task="nora_capability" if _is_capability else "nora_smalltalk",
-                    messages=[
-                        {"role": "system",
-                         "content": _CAPABILITY_SYSTEM if _is_capability else _SMALLTALK_SYSTEM},
+                    # //// Neoffice — a capability question reads the end of the conversation too, see _capability_messages (#4125) ////
+                    messages=_capability_messages(message, _CONV_HISTORY.get(conversation_id) or [])
+                    if _is_capability
+                    else [
+                        {"role": "system", "content": _SMALLTALK_SYSTEM},
                         {"role": "user", "content": (message or "")[:300]},
                     ],
                     max_tokens=120,
