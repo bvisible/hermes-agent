@@ -24,7 +24,7 @@ on every instance (no site key). A profile that does not name it is untouched.
   ``$HERMES_HOME/config.yaml`` (``FRAPPE_URL``, ``SITE_CONFIG``), the token as the server's ``_token()`` reads it
   (``FRAPPE_TOKEN``, else ``nora_frappe_token``, else ``nora_collective_api_key`` of the ``SITE_CONFIG`` file). Nothing
   is written anywhere. Without an address or a token: no call, counted ``no_bridge``, one log line per process and home.
-- 500 MS. The call runs in a thread that ``prefetch`` waits for 500 ms; past that the turn starts without memory
+- ONE SECOND. The call runs in a thread that ``prefetch`` waits for 1.0 s; past that the turn starts without memory
   (``cut``), and the manager never reaches its own 8 s. The thread keeps the call until nora answers (6 s).
 - ONE CALL IN FLIGHT PER PROCESS (``plugins.memory.nora.bound``): while the place is taken, ``prefetch`` returns "" at
   once (``busy``), and a tool waits for it a little.
@@ -63,7 +63,12 @@ WHITELIST = "nora.api.frappe_tools_whitelist"
 ROOT_SERVER = "neoffice-frappe"  # the root's Frappe server (profiles.yaml: the monolith)
 WIKI_SERVER = "neoffice-wiki"  # no FRAPPE_URL: never the bridge
 
-PREFETCH_WAIT_S = 0.5
+# //// Neoffice — lot M3, window A (18.12.2026): the wait was 0.5 s; measured on osiris the recall answers in about 0.3 s
+# //// when the box is idle but 3 of 30 reads were cut (10 %) while a model run held it, and a turn that starts without memory
+# //// is a memory lost for that card. One second keeps the turn within the median-time criterion (before + 0.5 s) and lets a
+# //// loaded box answer; the thread still holds the call until nora answers (CALL_TIMEOUT_S). To lower again once the layers
+# //// are read in parallel and the first call is warm (step B of the same lot).
+PREFETCH_WAIT_S = 1.0
 CALL_TIMEOUT_S = 6.0
 TOOL_TIMEOUT_S = 20.0
 TOOL_GATE_WAIT_S = CALL_TIMEOUT_S + 1.0  # a prefetch in flight holds the place 6 s at most

@@ -1,5 +1,5 @@
 # //// Neoffice — added file (no upstream equivalent): the `nora` memory provider (lot M3).
-"""The ``nora`` memory provider (plugins/memory/nora): the person, the question, the bridge, the 500 ms, the one call in
+"""The ``nora`` memory provider (plugins/memory/nora): the person, the question, the bridge, the one-second window, the one call in
 flight per process, the block, the tools of the root. Plan M3 v5 and its T-O5.
 
 Plain unittest on purpose: it needs neither pytest nor the gateway, only the provider's own imports (the standard
@@ -287,13 +287,23 @@ class TheRoot(_Base):
 
 
 class TheBound(_Base):
-    def test_past_500_ms_the_turn_starts_without_memory_and_the_place_stays_taken(self):
+    def test_a_call_that_answers_in_800_ms_is_served_not_cut(self):
+        """The window is one second: a recall that a loaded box answers in 0.8 s still reaches the turn (lot M3, window A)."""
+        os.environ["HERMES_SESSION_USER_ID"] = "lea.exemple@example.test"
+        self.server.delay = 0.8
+        provider = self._provider(self.root)
+        block = provider.prefetch("Quel taux ?")
+        self.assertTrue(block.startswith(P.HEADER))
+        self.assertEqual(provider.counts["cut"], 0)
+        self.assertEqual(P.PREFETCH_WAIT_S, 1.0)
+
+    def test_past_the_window_the_turn_starts_without_memory_and_the_place_stays_taken(self):
         os.environ["HERMES_SESSION_USER_ID"] = "lea.exemple@example.test"
         self.server.delay = 1.5
         first, second = self._provider(self.root), self._provider(self.root)
         started = time.monotonic()
         self.assertEqual(first.prefetch("Quel taux ?"), "")
-        self.assertLess(time.monotonic() - started, 1.2)
+        self.assertLess(time.monotonic() - started, 1.4)
         self.assertEqual(first.counts["cut"], 1)
         # another session of the same process: the one place is still held by the call in flight
         self.assertEqual(second.prefetch("Quel taux ?"), "")
