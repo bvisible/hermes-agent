@@ -42,14 +42,6 @@ def build_kanban_policy(connection, params, config):
             if bound and json.loads(bound[0])['request_id'] != 'kanban:' + json.dumps([board, task.id, task.current_run_id], separators=(',', ':')):
                 raise RuntimeStoreError('stale_kanban_claim')
             context = kb.build_worker_context(conn, task.id)
-            # //// Neoffice — the card turn's text: « work kanban task <id> » with, for an accounting question to
-            # //// the compta pole, the protocol of the real chart (see _neoffice_worker_prompt). The card itself is
-            # //// not repeated: the owner's turn already opens on it (build_worker_context, with our « already
-            # //// executed » header). Built here, where the card is read, and carried in the policy so a retry of the
-            # //// attempt resubmits the same bytes (the store compares them) even if the card was edited since.
-            from hermes_cli.kanban_db_dispatch import _neoffice_worker_prompt
-            neoffice_prompt = _neoffice_worker_prompt(task, inline_card=False)
-            # //// END Neoffice ////
             skills = list(task.skills or ())
             if kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review':
                 # Same rule as the dispatcher's review lane: the reviewer always loads sdlc-review.
@@ -70,8 +62,7 @@ def build_kanban_policy(connection, params, config):
         profile=task.assignee, workspaces_root=str(kb.workspaces_root(board=board).resolve()),
         skills=skills, goal_mode=task.goal_mode, goal_max_turns=task.goal_max_turns,
         goal_text='\n\n'.join(p for p in (task.title, task.body) if p), context=context,
-        max_runtime_seconds=task.max_runtime_seconds, accept_hooks=True,
-        neoffice_prompt=neoffice_prompt)  # //// Neoffice — see above
+        max_runtime_seconds=task.max_runtime_seconds, accept_hooks=True)
     context['db'] = str(path)
     request = json.loads(policy.request_json)
     request.update(source='kanban', board=board, task_id=task.id, run_id=task.current_run_id)
@@ -147,12 +138,7 @@ async def run_task(connection, params):
     from hermes_state_runtime import find_session_admission
     committed = None if not saved else await asyncio.to_thread(find_session_admission, authority.db,
         principal_id=connection.actor.subject, session_id=ref.session_id, request_id=request_id)
-    # //// Neoffice — the card turn's text with the accounting protocol when it applies (see build_kanban_policy)
-    # //// instead of the bare « work kanban task <id> ». An attempt admitted before the upgrade resubmits the text it
-    # //// was committed with.
-    payload: dict = {'text': (committed['payload']['text'] if committed is not None else None)
-                     or context.get('neoffice_prompt') or f'work kanban task {params["task_id"]}'}
-    # //// END Neoffice ////
+    payload: dict = {'text': f'work kanban task {params["task_id"]}'}
     if committed is None or 'finite' in committed['payload']:
         payload['finite'] = True
     # The dispatcher's trusted producer marker (#134889 KB-8): nobody waits on a card attempt, so one
